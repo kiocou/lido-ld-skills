@@ -59,6 +59,12 @@ def _nav(lat, lon, z):
     return {"param1":0.0,"param2":0.0,"param3":0.0,"param4":0.0,"x":int(lat*1e7),"y":int(lon*1e7),"z":float(z),"mavCmd":16,"frame":3}
 def _spd(h, v):
     return [{"param1":float(i),"param2":float(h if i==1 else v),"param3":-float(v),"param4":0.0,"x":0,"y":0,"z":0.0,"mavCmd":178,"frame":3} for i in (1,2,3)]
+def _hold93(sec):
+    return {"param1":float(sec),"param2":0.0,"param3":0.0,"param4":0.0,"x":0,"y":0,"z":0.0,"mavCmd":93,"frame":3}
+def _turn178(kind):
+    p1={"loiterCooperation":0.0,"noCooperation":1.0,"adjustCooperation":2.0}.get(kind)
+    if p1 is None: return None
+    return {"param1":p1,"param2":-1.0,"param3":-1.0,"param4":0.0,"x":0,"y":0,"z":0.0,"mavCmd":178,"frame":3}
 RTL = {"param1":0.0,"param2":0.0,"param3":0.0,"param4":0.0,"x":225117033,"y":1134426712,"z":0.0,"mavCmd":20,"frame":3}
 def rebuild(obj):
     rs = obj["routeDesign"]; pts = rs["points"]
@@ -69,7 +75,13 @@ def rebuild(obj):
     for i in order:
         w = pts[i]
         items += _spd(w.get("horSpeed", 4), w.get("verSpeed", 2))
+        req = w.get("require") or {}
+        tm = _turn178(req.get("turn"))
+        if tm: items.append(tm)
         items.append(_nav(w["lat"], w["lon"], w.get("height", 30)))
+        try: delay = float(req.get("delay", 0) or 0)
+        except Exception: delay = 0.0
+        if delay > 0: items.append(_hold93(delay))
     items.append(copy.deepcopy(RTL))
     obj["missionItems"] = items; rs["missionSequence"] = items
     rs["geometry"] = {
