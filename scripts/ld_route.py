@@ -9,6 +9,11 @@ from pathlib import Path
 KEY = b"77303d5fb280709fcbb7a0790e1bf54d"
 HERE = Path(__file__).resolve().parent
 TPL_DIR = HERE.parent / "templates"
+sys.path.insert(0, str(HERE))
+try:
+    import preview_styles as PV
+except Exception:
+    PV = None
 
 # ---------- crypto / container ----------
 def _aes():
@@ -111,29 +116,10 @@ def make_spec(cfg):
             "waypoints":wps,"closed":bool(cfg.get("closed")),"takeOffHeight":float(cfg.get("takeoff_height",10.0))}
 
 # ---------- preview ----------
-def render_png(spec, path):
-    try:
-        from PIL import Image, ImageDraw
-    except Exception:
-        raise SystemExit("需要 Pillow: python -m pip install pillow")
-    H_ = spec["takeoff"]; wp = spec["waypoints"]
-    en = [enu(w["lat"], w["lon"], H_["lat"], H_["lon"]) for w in wp]
-    seq_en = list(en) + ([en[0]] if (spec.get("closed") and en) else [])
-    allp = en + [(0.0, 0.0)]
-    xs = [p[0] for p in allp]; ys = [p[1] for p in allp]
-    W = 900; m = 80
-    span = max(max(xs)-min(xs), max(ys)-min(ys), 1e-6)
-    k = (W - 2*m) / span
-    def P(e, n): return (W/2 + (e - (max(xs)+min(xs))/2) * k, W/2 - (n - (max(ys)+min(ys))/2) * k)
-    im = Image.new("RGB", (W, W), "white"); d = ImageDraw.Draw(im)
-    d.line([P(e, n) for e, n in seq_en], fill=(224, 36, 94), width=3)
-    for i, (e, n) in enumerate(en):
-        x, y = P(e, n); d.ellipse([x-4, y-4, x+4, y+4], fill=(224, 36, 94))
-        if len(en) <= 45: d.text((x+6, y-6), str(i+1), fill=(90, 90, 90))
-    hx, hy = P(0, 0); d.ellipse([hx-8, hy-8, hx+8, hy+8], outline=(30, 100, 220), width=3); d.text((hx+10, hy+6), "H", fill=(30, 100, 220))
-    d.text((m, 20), "%s  waypoints=%d  alt=%.0f  h=%.1f v=%.1f" % (spec.get("title","route"), len(spec["waypoints"]), spec["waypoints"][0]["alt"], spec["waypoints"][0]["hspeed"], spec["waypoints"][0]["vspeed"]), fill=(40,40,40))
-    d.text((m, W-30), "H takeoff: %.7f, %.7f" % (H_["lat"], H_["lon"]), fill=(30, 100, 220))
-    im.save(path); return path
+def render_png(spec, path, style="paper", compass="N", wind=None, title=None):
+    if PV is None:
+        raise SystemExit("缺 preview_styles.py")
+    return PV.render(spec, path, style, compass, wind, title)
 
 # ---------- CLI ----------
 def main():
@@ -141,12 +127,15 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     sp.add_parser("doctor")
     sp.add_parser("templates")
+    sp.add_parser("styles")
     p = sp.add_parser("plan")
     for k in ("--template","--shape"): p.add_argument(k)
     for k in ("--lat","--lon","--size","--n","--alt","--hspeed","--vspeed","--h-below","--h-lat","--h-lon","--h-height","--h-hspeed","--h-vspeed","--takeoff-height"):
         p.add_argument(k, type=int if k == "--n" else float)
     p.add_argument("--closed", choices=["true","false"]); p.add_argument("--spec", required=True); p.add_argument("--preview", required=True)
+    p.add_argument("--style", default="paper"); p.add_argument("--compass", default="N"); p.add_argument("--wind"); p.add_argument("--title")
     m = sp.add_parser("make"); m.add_argument("spec"); m.add_argument("out"); m.add_argument("--preview")
+    m.add_argument("--style", default="paper"); m.add_argument("--compass", default="N"); m.add_argument("--wind"); m.add_argument("--title")
     e = sp.add_parser("encode"); e.add_argument("json"); e.add_argument("out")
     d = sp.add_parser("decode"); d.add_argument("ld"); d.add_argument("--out")
     v = sp.add_parser("verify"); v.add_argument("ld")
@@ -163,6 +152,8 @@ def main():
             except Exception: print("MISSING", mod); ok = False
         print("python", sys.version.split()[0], "->", "OK" if ok else "请执行: python -m pip install pycryptodome pillow")
         return 0 if ok else 1
+    if a.cmd == "styles":
+        print(" ".join(PV.STYLES)); return 0
     if a.cmd == "templates":
         for f in sorted(TPL_DIR.glob("*.json")): print(f.stem, json.loads(f.read_text(encoding="utf-8")))
         return 0
@@ -178,11 +169,11 @@ def main():
         for k in ("shape","size","n","closed"): spec.setdefault(k, cfg.get(k))
         spec["title"] = cfg["shape"]
         Path(a.spec).write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding="utf-8")
-        render_png(spec, a.preview); print(json.dumps(summary(build_from_spec(spec)), ensure_ascii=False)); print("preview:", a.preview, "spec:", a.spec)
+        render_png(spec, a.preview, a.style, a.compass, a.wind, a.title); print(json.dumps(summary(build_from_spec(spec)), ensure_ascii=False)); print("preview:", a.preview, "spec:", a.spec)
         return 0
     if a.cmd == "make":
         spec = json.loads(Path(a.spec).read_text(encoding="utf-8")); obj = build(spec, a.out)
-        if a.preview: render_png(spec, a.preview)
+        if a.preview: render_png(spec, a.preview, a.style, a.compass, a.wind, a.title)
         print(json.dumps(summary(obj), ensure_ascii=False)); return 0
     if a.cmd == "encode":
         encrypt_ld(json.loads(Path(a.json).read_text(encoding="utf-8")), a.out); return 0

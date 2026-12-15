@@ -24,6 +24,9 @@ python scripts/ld_route.py make route.spec.json out.ld --preview out.png
 `--size --n --alt --hspeed --vspeed --closed `
 起飞点：`--h-lat --h-lon` 或 `--h-below`（最低点下方米数）、`--h-height --h-hspeed --h-vspeed`。
 
+## 预览样式（10 种）
+`paper blueprint neon sunset topo radar chalk glass aero poster` — `--style <name>`；`--compass N|SWE|225` 任意基准方向；`--wind 270`；每张图左下角比例尺+「1 px = X m」。
+
 ## 其他命令
 ```bash
 python scripts/ld_route.py edit in.ld out.ld --takeoff 28.521,115.272,50,5,2 \

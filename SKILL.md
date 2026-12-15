@@ -44,6 +44,19 @@ python scripts/ld_route.py templates
 ## 预设模板 templates/
 `heart` `circle` `square` `triangle` `star` `line`（字段：shape,size,n,alt,hspeed,vspeed,closed,h_below）。`--template <name>` 自动套用默认值，再用命令行参数覆盖。
 
+
+## 预览样式（10种，均内置指南针/比例尺/图例/编号）
+`paper blueprint neon sunset topo radar chalk glass aero poster`；`plan --style <name>`（默认 paper）。
+- 指南针：`--compass N|NE|E|SE|S|SW|SWE|W|NW` 或 0-360 数值（0=正北，顺时针）；地图按该基准方向朝上，罗盘标注 REF。
+- 风向：`--wind 270`（可选）在罗盘上画 W 箭头。
+- 比例：每张图左下角有比例尺 + 文字 “1 px = X m”（实际距离/图像长度换算）。
+- 标题：`--title "Heart"`。
+```bash
+python scripts/ld_route.py plan --template heart --lat 28.5239 --lon 115.27 --style neon \
+  --compass SWE --wind 270 --preview preview.png --spec route.spec.json
+```
+`make route.spec.json out.ld --preview out.png --style paper --compass N`
+
 ## 格式
 - 容器：`0024` + base64(16B IV) + base64(AES-256-SIC(CTR,nonce 空,初值 IV)/PKCS7(JSON))
 - 明文 JSON：cTakeOffHeight / missionItems / routeDesign（points[0]=H，geometry WGS84-ENU，closed/loop）

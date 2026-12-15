@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""preview_styles.py — 10 种路线预览图风格，内置指南针(任意基准方向)/比例尺/图例/编号组件。
+用法: render(spec, out_path, style="paper", compass="N", wind=None, title=None)
+compass 支持: 数值(0..360, 0=正北, 顺时针) 或 N/NE/E/SE/S/SW/SWE/W/NW
+"""
+import math, random
+from pathlib import Path
+try:
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+except Exception:
+    Image = None
+
+_A = 6378137.0; _F = 1/298.257223563; _E2 = _F * (2 - _F)
+def _ecef(lat, lon):
+    la, lo = math.radians(lat), math.radians(lon)
+    n = _A / math.sqrt(1 - _E2 * math.sin(la)**2)
+    return (n*math.cos(la)*math.cos(lo), n*math.cos(la)*math.sin(lo), n*(1-_E2)*math.sin(la))
+def _enu(lat, lon, olat, olon):
+    x, y, z = _ecef(lat, lon); x0, y0, z0 = _ecef(olat, olon)
+    dx, dy, dz = x-x0, y-y0, z-z0
+    la, lo = math.radians(olat), math.radians(olon)
+    return (-math.sin(lo)*dx + math.cos(lo)*dy,
+            -math.sin(la)*math.cos(lo)*dx - math.sin(la)*math.sin(lo)*dy + math.cos(la)*dz)
+
+CMAP = {"N":0,"NE":45,"E":90,"SE":135,"S":180,"SW":225,"SWE":225,"W":270,"NW":315}
+def parse_compass(v):
+    if v is None: return 0.0, "N"
+    if isinstance(v,(int,float)): return float(v)%360, "%.0f" % (float(v)%360)
+    s = str(v).strip().upper()
+    if s in CMAP: return float(CMAP[s]), s
+    try: return float(s)%360, s
+    except: return 0.0, "N"
+
+_FONTS = [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\consola.ttf",
+          "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/PingFang.ttc"]
+def F(size, bold=False):
+    for p in _FONTS:
+        try: return ImageFont.truetype(p, size)
+        except Exception: pass
+    return ImageFont.load_default()
+
+class Geo:
+    """把航点/起飞点算到屏幕；按 compass 基准方向旋转（该方向朝屏幕上方）。"""
+    def __init__(self, spec, compass, box):
+        self.spec = spec; self.compass = compass; self.box = box
+        h = spec["takeoff"]
+        self.h = h
+        self.en = [_enu(w["lat"], w["lon"], h["lat"], h["lon"]) for w in spec["waypoints"]]
+        B = math.radians(compass)
+        cb, sb = math.cos(B), math.sin(B)
+        self.rot = [(e*cb - n*sb, e*sb + n*cb) for e, n in self.en]
+        x0,y0,x1,y1 = box
+        pts = self.rot + [(0.0, 0.0)]
+        minx=min(p[0] for p in pts); maxx=max(p[0] for p in pts)
+        miny=min(p[1] for p in pts); maxy=max(p[1] for p in pts)
+        sx=max(maxx-minx,1e-9); sy=max(maxy-miny,1e-9)
+        self.k = min((x1-x0)/sx, (y1-y0)/sy) * 0.92
+        self.cx=(x0+x1)/2; self.cy=(y0+y1)/2
+        self.mx=(minx+maxx)/2; self.my=(miny+maxy)/2
+    def M(self, x, y):
+        return (self.cx + (x-self.mx)*self.k, self.cy - (y-self.my)*self.k)
+    def pt(self, i):
+        return self.M(*self.rot[i])
+    def H(self):
+        return self.M(0.0, 0.0)
+
+def draw_path(d, pts, color, width=3, closed=True, glow=None, bg=None):
+    seq = list(pts) + ([pts[0]] if closed and pts else [])
+    if glow and bg is not None:
+        ov = Image.new("RGBA", bg.size, (0,0,0,0)); dd = ImageDraw.Draw(ov)
+        dd.line(seq, fill=glow, width=width*4, joint="curve")
+        ov = ov.filter(ImageFilter.GaussianBlur(max(2, width*2)))
+        bg.alpha_composite(ov); d = ImageDraw.Draw(bg)
+    if seq: d.line(seq, fill=color, width=width, joint="curve")
+    return d
+
+def draw_pts(d, geo, color, r=4, num_color=None, font=None, start=1, skip=1, ring=None):
+    for i, p in enumerate(geo.rot):
+        x, y = geo.M(*p)
+        if ring:
+            d.ellipse([x-r-3,y-r-3,x+r+3,y+r+3], outline=ring, width=2)
+        d.ellipse([x-r, y-r, x+r, y+r], fill=color)
+        if num_color and font and (i % skip == 0):
+            d.text((x+r+3, y-r-4), str(start+i), fill=num_color, font=font)
+
+def draw_H(d, geo, color, label_color=None, r=9, font=None):
+    x, y = geo.H()
+    d.ellipse([x-r-2,y-r-2,x+r+2,y+r+2], outline=color, width=3)
+    d.ellipse([x-3,y-3,x+3,y+3], fill=color)
+    if font: d.text((x+r+4, y-r), "H", fill=label_color or color, font=font)
+
+def draw_compass(d, cx, cy, r, compass, color, sub=None, font=None, bg2=None):
+    if bg2: d.ellipse([cx-r-6,cy-r-6,cx+r+6,cy+r+6], fill=bg2)
+    d.ellipse([cx-r,cy-r,cx+r,cy+r], outline=color, width=2)
+    for b in range(0, 360, 45):
+        a = math.radians(b - compass)
+        x = cx + math.sin(a)*r; y = cy - math.cos(a)*r
+        x2 = cx + math.sin(a)*(r-6); y2 = cy - math.cos(a)*(r-6)
+        d.line([(x,y),(x2,y2)], fill=color, width=2)
+    for lab, b in (("N",0),("E",90),("S",180),("W",270)):
+        a = math.radians(b - compass)
+        x = cx + math.sin(a)*(r*0.66); y = cy - math.cos(a)*(r*0.66)
+        if font:
+            bb = d.textbbox((0,0), lab, font=font); d.text((x-(bb[2]-bb[0])/2, y-(bb[3]-bb[1])/2-1), lab, fill=color, font=font)
+    a = math.radians(0 - compass)
+    x1 = cx + math.sin(a)*(r-12); y1 = cy - math.cos(a)*(r-12)
+    d.line([(cx,cy),(x1,y1)], fill=color, width=3)
+    d.ellipse([cx-2,cy-2,cx+2,cy+2], fill=color)
+    if font and sub:
+        bb = d.textbbox((0,0), sub, font=font)
+        d.text((cx-(bb[2]-bb[0])/2, cy+r+8), sub, fill=color, font=font)
+
+def draw_scale(d, x, y, k, color, font=None):
+    meters = 1000.0 / k if k < 2 else 200.0 / k
+    nice = [1,2,5]; e = 10**math.floor(math.log10(max(meters,1)))
+    ln = min(nice, key=lambda n: abs(n*e - meters)) * e
+    px = ln * k
+    px = max(40, min(px, 180))
+    d.line([(x,y),(x+px,y)], fill=color, width=3)
+    d.line([(x,y-5),(x,y+5)], fill=color, width=2); d.line([(x+px,y-5),(x+px,y+5)], fill=color, width=2)
+    lab = ("%.0f m" % (px/k)) if px/k < 1000 else ("%.1f km" % (px/k/1000))
+    if font: d.text((x, y+8), lab, fill=color, font=font)
+
+def stats_lines(spec):
+    wp = spec["waypoints"]; h = spec["takeoff"]
+    a = sorted({w.get("alt",30) for w in wp})
+    return ["Waypoints: %d%s" % (len(wp), "  (closed)" if spec.get("closed") else ""),
+            "Alt: " + ", ".join("%g" % x for x in a),
+            "H: %.6f, %.6f" % (h["lat"], h["lon"]),
+            "H alt %g  v %g/%g" % (h.get("height",50), h.get("horSpeed",5), h.get("verSpeed",2))]
+# ===================== 风格 =====================
+def _save(im, out): im.convert("RGB").save(out)
+def _title(d, text, xy, font, fill):
+    if text: d.text(xy, text, font=font, fill=fill)
+def _ratio(k):
+    return "1 px = %.2f m" % (1.0/k)
+
+def _sub(cdeg, clabel): return "REF %s %.0f°" % (clabel, cdeg)
+
+def _wind_arrow(d, cx, cy, r, cdeg, wind, color, font):
+    if wind is None: return
+    wd, wl = parse_compass(wind)
+    a = math.radians(wd - cdeg)
+    ex = cx + math.sin(a)*r*0.78; ey = cy - math.cos(a)*r*0.78
+    d.line([(cx,cy),(ex,ey)], fill=color, width=2)
+    d.ellipse([ex-3,ey-3,ex+3,ey+3], fill=color)
+    if font: d.text((ex+5,ey-5), "W", fill=color, font=font)
+
+def _wrap_glow(base, fn, blur):
+    ov = Image.new("RGBA", base.size, (0,0,0,0))
+    fn(ImageDraw.Draw(ov))
+    base.alpha_composite(ov.filter(ImageFilter.GaussianBlur(blur)))
+
+# 1 paper
+def style_paper(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (80,140,820,760))
+    im=Image.new("RGBA",(W,H),(250,250,246,255)); d=ImageDraw.Draw(im)
+    for x in range(0,W,40): d.line([(x,0),(x,H)], fill=(233,233,226,255))
+    for y in range(0,H,40): d.line([(0,y),(W,y)], fill=(233,233,226,255))
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    d.line(seq, fill=(31,41,55,255), width=4, joint="curve")
+    draw_pts(d, geo, (31,41,55,255), r=4, num_color=(107,114,128,255), font=F(13), skip=1)
+    draw_H(d, geo, (37,99,235,255), font=F(15))
+    draw_compass(d, 800, 95, 38, cdeg, (17,24,39,255), _sub(cdeg,clabel), F(12))
+    _wind_arrow(d, 800, 95, 38, cdeg, wind, (17,24,39,255), F(11))
+    draw_scale(d, 80, 855, geo.k, (17,24,39,255), F(13))
+    d.text((200, 855), _ratio(geo.k), fill=(17,24,39,255), font=F(13))
+    d.text((80, 26), title or "ROUTE", fill=(17,24,39,255), font=F(26))
+    for i, s in enumerate(stats_lines(spec)): d.text((80, 62+i*18), s, fill=(75,85,99,255), font=F(13))
+    _save(im, out)
+
+# 2 blueprint
+def style_blueprint(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (90,150,810,750))
+    im=Image.new("RGBA",(W,H),(11,61,145,255)); d=ImageDraw.Draw(im)
+    for x in range(0,W,36): d.line([(x,0),(x,H)], fill=(30,91,184,255))
+    for y in range(0,H,36): d.line([(0,y),(W,y)], fill=(30,91,184,255))
+    for x in range(0,W,180): d.line([(x,0),(x,H)], fill=(60,130,230,255), width=1)
+    for y in range(0,H,180): d.line([(0,y),(W,y)], fill=(60,130,230,255), width=1)
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    _wrap_glow(im, lambda dd: dd.line(seq, fill=(120,240,255,150), width=10, joint="curve"), 6)
+    d=ImageDraw.Draw(im); d.line(seq, fill=(225,250,255,255), width=3, joint="curve")
+    draw_pts(d, geo, (120,240,255,255), r=3, num_color=(200,240,255,255), font=F(12), skip=2)
+    draw_H(d, geo, (255,255,255,255), font=F(14))
+    draw_compass(d, 795, 95, 40, cdeg, (200,235,255,255), _sub(cdeg,clabel), F(12))
+    _wind_arrow(d, 795, 95, 40, cdeg, wind, (200,235,255,255), F(11))
+    draw_scale(d, 90, 850, geo.k, (200,235,255,255), F(13))
+    d.text((230, 850), _ratio(geo.k), fill=(200,235,255,255), font=F(13))
+    d.text((90, 22), (title or "ROUTE") + "  //  BLUEPRINT", fill=(200,235,255,255), font=F(24))
+    for i, s in enumerate(stats_lines(spec)): d.text((90, 62+i*18), s, fill=(170,215,255,255), font=F(13))
+    _save(im, out)
+
+# 3 neon
+def style_neon(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (90,150,810,750))
+    im=Image.new("RGBA",(W,H),(6,10,20,255)); d=ImageDraw.Draw(im)
+    for i in range(30):
+        x=random.randint(0,W); y=random.randint(0,H); d.point((x,y), fill=(120,160,255,120))
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    _wrap_glow(im, lambda dd: dd.line(seq, fill=(255,60,200,180), width=9, joint="curve"), 8)
+    d=ImageDraw.Draw(im); d.line(seq, fill=(255,120,230,255), width=3, joint="curve")
+    for p in [geo.pt(i) for i in range(len(geo.rot))]:
+        _wrap_glow(im, lambda dd, p=p: dd.ellipse([p[0]-6,p[1]-6,p[0]+6,p[1]+6], fill=(0,255,230,220)), 4)
+    d=ImageDraw.Draw(im); draw_pts(d, geo, (0,255,230,255), r=2, num_color=(140,255,250,255), font=F(11), skip=2)
+    draw_H(d, geo, (255,230,80,255), font=F(14))
+    draw_compass(d, 795, 95, 40, cdeg, (0,255,230,255), _sub(cdeg,clabel), F(12))
+    _wind_arrow(d, 795, 95, 40, cdeg, wind, (255,230,80,255), F(11))
+    draw_scale(d, 90, 850, geo.k, (255,230,80,255), F(13))
+    d.text((230, 850), _ratio(geo.k), fill=(255,230,80,255), font=F(13))
+    d.text((90, 22), title or "ROUTE", fill=(255,120,230,255), font=F(26))
+    for i, s in enumerate(stats_lines(spec)): d.text((90, 62+i*18), s, fill=(150,200,255,255), font=F(13))
+    _save(im, out)
+
+# 4 sunset
+def style_sunset(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (85,150,815,745))
+    top=(255,158,109); mid=(255,92,138); bot=(107,63,160)
+    im=Image.new("RGBA",(W,H)); px=im.load()
+    for y in range(H):
+        t=y/(H-1)
+        if t<0.5:
+            u=t*2; c=tuple(int(top[i]*(1-u)+mid[i]*u) for i in range(3))
+        else:
+            u=(t-0.5)*2; c=tuple(int(mid[i]*(1-u)+bot[i]*u) for i in range(3))
+        for x in range(W): px[x,y]=(c[0],c[1],c[2],255)
+    d=ImageDraw.Draw(im)
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    d.line([(x+2,y+2) for x,y in seq], fill=(60,20,60,120), width=5, joint="curve")
+    d.line(seq, fill=(255,255,255,255), width=4, joint="curve")
+    draw_pts(d, geo, (255,255,255,255), r=4, num_color=(255,255,255,230), font=F(12), skip=2)
+    draw_H(d, geo, (255,255,255,255), font=F(15))
+    draw_compass(d, 800, 95, 38, cdeg, (255,255,255,255), _sub(cdeg,clabel), F(12))
+    _wind_arrow(d, 800, 95, 38, cdeg, wind, (255,255,255,255), F(11))
+    draw_scale(d, 85, 855, geo.k, (255,255,255,255), F(13))
+    d.text((225, 855), _ratio(geo.k), fill=(255,255,255,255), font=F(13))
+    d.text((85, 22), title or "ROUTE", fill=(255,255,255,255), font=F(28))
+    for i, s in enumerate(stats_lines(spec)): d.text((85, 64+i*18), s, fill=(255,255,255,235), font=F(13))
+    _save(im, out)
+
+# 5 topo
+def style_topo(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (90,150,810,750))
+    im=Image.new("RGBA",(W,H),(243,234,215,255)); d=ImageDraw.Draw(im)
+    for i in range(1, 15):
+        rr = i*45
+        pts=[]
+        for k in range(72):
+            a=2*math.pi*k/72; r2=rr*(1+0.08*math.sin(3*a+i)+0.05*math.sin(5*a))
+            pts.append((450+math.cos(a)*r2, 460+math.sin(a)*r2*0.85))
+        d.line(pts+[pts[0]], fill=(221,203,168,255), width=1)
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    d.line([(x+1,y+1) for x,y in seq], fill=(120,80,40,110), width=5, joint="curve")
+    d.line(seq, fill=(180,83,9,255), width=4, joint="curve")
+    draw_pts(d, geo, (124,45,18,255), r=4, num_color=(124,45,18,255), font=F(12), skip=2)
+    draw_H(d, geo, (22,101,52,255), font=F(15))
+    draw_compass(d, 795, 95, 40, cdeg, (63,98,18,255), _sub(cdeg,clabel), F(12))
+    _wind_arrow(d, 795, 95, 40, cdeg, wind, (63,98,18,255), F(11))
+    draw_scale(d, 90, 850, geo.k, (63,55,40,255), F(13))
+    d.text((230, 850), _ratio(geo.k), fill=(63,55,40,255), font=F(13))
+    d.text((90, 22), title or "ROUTE", fill=(63,45,20,255), font=F(26))
+    for i, s in enumerate(stats_lines(spec)): d.text((90, 62+i*18), s, fill=(90,70,45,255), font=F(13))
+    _save(im, out)
+
+# 6 radar
+def style_radar(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (120,140,780,740))
+    im=Image.new("RGBA",(W,H),(4,22,13,255)); d=ImageDraw.Draw(im)
+    cx,cy=geo.H()
+    for r in range(60, 460, 50): d.ellipse([cx-r,cy-r,cx+r,cy+r], outline=(20,90,60,255))
+    d.line([(cx-460,cy),(cx+460,cy)], fill=(16,70,45,255)); d.line([(cx,cy-460),(cx,cy+460)], fill=(16,70,45,255))
+    d.pieslice([cx-450,cy-450,cx+450,cy+450], start=0, end=50, fill=(20,110,70,255))
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    _wrap_glow(im, lambda dd: dd.line(seq, fill=(60,255,130,160), width=8, joint="curve"), 6)
+    d=ImageDraw.Draw(im); d.line(seq, fill=(120,255,170,255), width=2, joint="curve")
+    draw_pts(d, geo, (160,255,190,255), r=3, num_color=(120,220,150,255), font=F(11), skip=2)
+    draw_H(d, geo, (255,255,120,255), font=F(14))
+    draw_compass(d, 795, 95, 38, cdeg, (140,255,180,255), _sub(cdeg,clabel), F(12))
+    _wind_arrow(d, 795, 95, 38, cdeg, wind, (255,255,120,255), F(11))
+    draw_scale(d, 90, 850, geo.k, (140,255,180,255), F(13))
+    d.text((230, 850), _ratio(geo.k), fill=(140,255,180,255), font=F(13))
+    d.text((90, 22), (title or "ROUTE") + "  ◉ RADAR", fill=(140,255,180,255), font=F(24))
+    for i, s in enumerate(stats_lines(spec)): d.text((90, 60+i*18), s, fill=(90,190,130,255), font=F(13))
+    _save(im, out)
+
+# 7 chalk
+def style_chalk(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (90,150,810,750))
+    im=Image.new("RGBA",(W,H),(38,50,48,255)); d=ImageDraw.Draw(im)
+    random.seed(7)
+    for _ in range(2600):
+        x=random.randint(0,W-1); y=random.randint(0,H-1); d.point((x,y), fill=(70,85,82,255))
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    jit=[(x+random.uniform(-1.2,1.2), y+random.uniform(-1.2,1.2)) for x,y in seq]
+    d.line(jit, fill=(245,245,240,255), width=4, joint="curve")
+    draw_pts(d, geo, (245,245,240,255), r=4, num_color=(230,230,220,255), font=F(12), skip=2)
+    draw_H(d, geo, (255,230,120,255), font=F(15))
+    draw_compass(d, 795, 95, 40, cdeg, (240,240,230,255), _sub(cdeg,clabel), F(12))
+    _wind_arrow(d, 795, 95, 40, cdeg, wind, (255,230,120,255), F(11))
+    draw_scale(d, 90, 850, geo.k, (240,240,230,255), F(13))
+    d.text((230, 850), _ratio(geo.k), fill=(240,240,230,255), font=F(13))
+    d.text((90, 22), title or "ROUTE", fill=(245,245,240,255), font=F(26))
+    for i, s in enumerate(stats_lines(spec)): d.text((90, 62+i*18), s, fill=(215,220,215,255), font=F(13))
+    _save(im, out)
+
+# 8 glass
+def style_glass(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (85,140,815,720))
+    im=Image.new("RGBA",(W,H)); px=im.load()
+    for y in range(H):
+        t=y/(H-1); c=tuple(int(233*(1-t)+186*t) for _ in range(1)) + tuple(int(213*(1-t)+230*t) for _ in range(1)) + tuple(int(255*(1-t)+253*t) for _ in range(1))
+        for x in range(W): px[x,y]=(c[0],c[1],c[2],255)
+    ov=Image.new("RGBA",(W,H),(0,0,0,0)); oo=ImageDraw.Draw(ov)
+    oo.ellipse([-120,520,420,1000], fill=(129,140,248,120)); oo.ellipse([580,-80,1050,360], fill=(56,189,248,110)); oo.ellipse([600,560,1050,980], fill=(244,114,182,90))
+    im.alpha_composite(ov.filter(ImageFilter.GaussianBlur(70))); d=ImageDraw.Draw(im)
+    d.rounded_rectangle([60,70,840,830], radius=28, fill=(255,255,255,160), outline=(255,255,255,220), width=2)
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    d.line(seq, fill=(79,70,229,255), width=4, joint="curve")
+    draw_pts(d, geo, (79,70,229,255), r=4, num_color=(67,56,202,255), font=F(12), skip=2)
+    draw_H(d, geo, (219,39,119,255), font=F(15))
+    draw_compass(d, 775, 135, 34, cdeg, (30,41,59,255), _sub(cdeg,clabel), F(11))
+    _wind_arrow(d, 775, 135, 34, cdeg, wind, (30,41,59,255), F(11))
+    d.text((88, 88), title or "ROUTE", fill=(30,41,59,255), font=F(28))
+    for i, s in enumerate(stats_lines(spec)): d.text((88, 130+i*18), s, fill=(51,65,85,255), font=F(13))
+    draw_scale(d, 90, 800, geo.k, (30,41,59,255), F(13))
+    d.text((230, 800), _ratio(geo.k), fill=(30,41,59,255), font=F(13))
+    _save(im, out)
+
+# 9 aero
+def style_aero(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (85,150,810,730))
+    im=Image.new("RGBA",(W,H),(244,239,225,255)); d=ImageDraw.Draw(im)
+    for x in range(0,W,50): d.line([(x,0),(x,H)], fill=(225,219,200,255))
+    for y in range(0,H,50): d.line([(0,y),(W,y)], fill=(225,219,200,255))
+    for r in (95,190,290): d.ellipse([450-r,430-r,450+r,430+r], outline=(196,60,120,255), width=1)
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    d.line(seq, fill=(25,25,30,255), width=3, joint="curve")
+    for i, p in enumerate(geo.rot):
+        x,y=geo.M(*p); d.ellipse([x-4,y-4,x+4,y+4], fill=(25,25,30,255))
+        if i%1==0: d.text((x+6,y-14), "%d:%g" % (i+1, spec["waypoints"][i].get("alt",30)), fill=(25,25,30,255), font=F(11))
+    draw_H(d, geo, (20,80,160,255), font=F(14))
+    draw_compass(d, 780, 110, 46, cdeg, (25,25,30,255), _sub(cdeg,clabel), F(12))
+    _wind_arrow(d, 780, 110, 46, cdeg, wind, (196,60,120,255), F(11))
+    draw_scale(d, 85, 840, geo.k, (25,25,30,255), F(13))
+    d.text((230, 840), _ratio(geo.k), fill=(25,25,30,255), font=F(13))
+    d.text((85, 22), (title or "ROUTE") + "  SECTIONAL", fill=(25,25,30,255), font=F(24))
+    for i, s in enumerate(stats_lines(spec)): d.text((85, 60+i*18), s, fill=(60,55,45,255), font=F(13))
+    _save(im, out)
+
+# 10 poster
+def style_poster(spec, out, cdeg, clabel, wind, title):
+    W=H=900; geo=Geo(spec, cdeg, (70,170,830,730))
+    im=Image.new("RGBA",(W,H),(255,221,0,255)); d=ImageDraw.Draw(im)
+    d.rectangle([0,0,24,H], fill=(17,17,17,255)); d.rectangle([0,0,W,24], fill=(17,17,17,255))
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    d.line(seq, fill=(17,17,17,255), width=8, joint="curve")
+    for i, p in enumerate(geo.rot):
+        x,y=geo.M(*p); d.ellipse([x-6,y-6,x+6,y+6], fill=(225,29,72,255), outline=(17,17,17,255), width=2)
+        if i%2==0: d.text((x+7,y-18), str(i+1), fill=(17,17,17,255), font=F(14))
+    draw_H(d, geo, (17,17,17,255), font=F(18), r=11)
+    draw_compass(d, 800, 110, 46, cdeg, (17,17,17,255), _sub(cdeg,clabel), F(12))
+    _wind_arrow(d, 800, 110, 46, cdeg, wind, (225,29,72,255), F(11))
+    draw_scale(d, 70, 850, geo.k, (17,17,17,255), F(14))
+    d.text((230, 850), _ratio(geo.k), fill=(17,17,17,255), font=F(14))
+    d.text((70, 40), (title or "ROUTE").upper(), fill=(17,17,17,255), font=F(46))
+    for i, s in enumerate(stats_lines(spec)): d.text((70, 104+i*18), s, fill=(17,17,17,255), font=F(14))
+    _save(im, out)
+
+STYLES = ["paper","blueprint","neon","sunset","topo","radar","chalk","glass","aero","poster"]
+_BY = {"paper":style_paper,"blueprint":style_blueprint,"neon":style_neon,"sunset":style_sunset,"topo":style_topo,
+       "radar":style_radar,"chalk":style_chalk,"glass":style_glass,"aero":style_aero,"poster":style_poster}
+
+def render(spec, out, style="paper", compass="N", wind=None, title=None):
+    if Image is None: raise SystemExit("需要 Pillow: python -m pip install pillow")
+    import random as _r; _r.seed(1234)
+    cdeg, clabel = parse_compass(compass)
+    if style not in _BY: raise SystemExit("unknown style %s; choose: %s" % (style, ", ".join(STYLES)))
+    _BY[style](spec, out, cdeg, clabel, wind, title)
+    return out
