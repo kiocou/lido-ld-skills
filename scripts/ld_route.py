@@ -10,6 +10,11 @@ KEY = b"77303d5fb280709fcbb7a0790e1bf54d"
 HERE = Path(__file__).resolve().parent
 TPL_DIR = HERE.parent / "templates"
 sys.path.insert(0, str(HERE))
+from route_validation import (checked_coordinates, checked_waypoint_index, finite,
+                              parse_latlon, split_fields, validate_point_rows, validate_spec)
+from preview_outputs import PreviewOutputError, publish_preview_pair
+from route_sequence import NO_REPEAT, route_order, check_observed_import_loss
+from fixed_stop_template import write_fixed_stop_template
 try:
     import preview_styles as PV
 except Exception:
@@ -51,44 +56,44 @@ def to_latlon(olat, olon, e, n):
 
 # ---------- mission ----------
 def _nav(lat, lon, z):
-    return {"param1":0.0,"param2":0.0,"param3":0.0,"param4":0.0,"x":int(round(lat*1e7)),"y":int(round(lon*1e7)),"z":float(z),"mavCmd":16,"frame":3}
+    return {"param1":0.0,"param2":0.0,"param3":0.0,"param4":0.0,"x":int(lat*1e7),"y":int(lon*1e7),"z":float(z),"mavCmd":16,"frame":3}
 def _spd(h, v):
     return [{"param1":float(i),"param2":float(h if i==1 else v),"param3":-float(v),"param4":0.0,"x":0,"y":0,"z":0.0,"mavCmd":178,"frame":3} for i in (1,2,3)]
 RTL = {"param1":0.0,"param2":0.0,"param3":0.0,"param4":0.0,"x":225117033,"y":1134426712,"z":0.0,"mavCmd":20,"frame":3}
-def _pt(id_, lat, lon, alt, h=4.0, v=2.0):
-    return {"id":id_,"type":"normal","lat":float(lat),"lon":float(lon),"height":float(alt),"horSpeed":float(h),"verSpeed":float(v),
-            "commands":[],"require":{"kind":"copter","delay":0.0,"turn":"cooperation","climb":"cooperation","stopYaw":None,"flightYaw":None}}
 def rebuild(obj):
-    rs = obj["routeDesign"]; pts = rs["points"]; h = pts[0]
+    rs = obj["routeDesign"]; pts = rs["points"]
+    order, origin_idx = route_order(len(pts), rs.get("closed", False), rs.get("loop", NO_REPEAT))
+    h = pts[0]
+    origin = pts[origin_idx]
     items = [_nav(h["lat"], h["lon"], h.get("height", 50))]
-    for w in pts[1:]:
-        items += _spd(w.get("horSpeed", 4), w.get("verSpeed", 2)); items.append(_nav(w["lat"], w["lon"], w.get("height", 30)))
+    for i in order:
+        w = pts[i]
+        items += _spd(w.get("horSpeed", 4), w.get("verSpeed", 2))
+        items.append(_nav(w["lat"], w["lon"], w.get("height", 30)))
     items.append(copy.deepcopy(RTL))
     obj["missionItems"] = items; rs["missionSequence"] = items
-    rs["geometry"] = {"frame":{"model":"WGS84-ENU-ellipsoid-surface","version":1,"origin":{"latitude":h["lat"],"longitude":h["lon"]}},
-                      "coordinates":[{"id":w["id"],"geographic":{"latitude":w["lat"],"longitude":w["lon"]},"planar":list(enu(w["lat"],w["lon"],h["lat"],h["lon"])),"source":"geographic"} for w in pts[1:]]}
-    for k, v in (("version",1),("takeoff",None),("landing",None),("closed",False),("enter",1),("end",0),("over","rtl"),("loop",[0,1,1,"all"])):
+    rs["geometry"] = {
+        "frame": {"model": "WGS84-ENU-ellipsoid-surface", "version": 1,
+                  "origin": {"latitude": origin["lat"], "longitude": origin["lon"]}},
+        "coordinates": [{"id": w["id"], "geographic": {"latitude": w["lat"], "longitude": w["lon"]},
+                         "planar": list(enu(w["lat"], w["lon"], origin["lat"], origin["lon"])),
+                         "source": "geographic"} for w in pts[1:]],
+    }
+    for k, v in (("version",1),("takeoff",None),("landing",None),("closed",False),("enter",1),("end",0),("over","rtl"),("loop",list(NO_REPEAT))):
         rs.setdefault(k, v)
     obj.setdefault("cTakeOffHeight", 10.0)
     return obj
-def build(spec, out_path):
-    H = spec["takeoff"]; used = set()
-    def nid():
-        while True:
-            v = random.randint(10000000, 99999999)
-            if v not in used: used.add(v); return v
-    pts = [_pt(nid(), H["lat"], H["lon"], H.get("height", 50), H.get("horSpeed", 5), H.get("verSpeed", 2))]
-    for w in spec["waypoints"]:
-        pts.append(_pt(nid(), w["lat"], w["lon"], w.get("alt", 30), w.get("hspeed", 4), w.get("vspeed", 2)))
-    obj = {"cTakeOffHeight": float(spec.get("takeOffHeight", 10.0)), "missionItems": [],
-           "routeDesign": {"version":1,"missionSequence":[],"points":pts,"takeoff":None,"landing":None,"geometry":{},
-                           "closed":bool(spec.get("closed", False)),"enter":int(spec.get("enter",1)),"end":int(spec.get("end",0)),
-                           "over":spec.get("over","rtl"),"loop":spec.get("loop",[0,1,1,"all"])}}
-    rebuild(obj); encrypt_ld(obj, out_path); return obj
+
 def summary(obj):
-    pts = obj["routeDesign"]["points"]; h = pts[0]
-    return {"takeoff":[h["lat"],h["lon"],h["height"],h["horSpeed"],h["verSpeed"]],"waypoints":len(pts)-1,
-            "missionItems":len(obj["missionItems"]),"closed":bool(obj["routeDesign"].get("closed"))}
+    route = obj.get("routeDesign") if isinstance(obj, dict) else None
+    if not isinstance(route, dict) or not isinstance(obj.get("missionItems"), list):
+        raise ValueError("文件缺少有效的路线数据或任务清单")
+    pts = route.get("points")
+    validate_point_rows(pts)
+    h = pts[0]
+    return {"takeoff":[h.get(k) for k in ("lat", "lon", "height", "horSpeed", "verSpeed")],
+            "waypoints":len(pts)-1, "missionItems":len(obj["missionItems"]),
+            "closed":bool(route.get("closed")), "ground_station_import_tested":False}
 
 # ---------- shapes ----------
 def shape_enu(shape, size, n):
@@ -100,20 +105,17 @@ def shape_enu(shape, size, n):
     if shape == "square": return [(size,size),(-size,size),(-size,-size),(size,-size)][:n]
     if shape == "triangle": return [(size*math.cos(a), size*math.sin(a)) for a in (math.pi/2, math.pi/2+2*math.pi/3, math.pi/2+4*math.pi/3)]
     if shape == "star":
-        return [((size if i%2==0 else size*0.38)*math.cos(math.pi/2+i*math.pi/n), (size if i%2==0 else size*0.38)*math.sin(math.pi/2+i*math.pi/n)) for i in range(n)]
+        if n < 6 or n % 2:
+            raise ValueError("星形顶点必须是至少 6 的偶数，尖点与凹点交替")
+        points = []
+        for i in range(n):
+            angle = math.pi / 2 + i * math.tau / n
+            radius = size if i % 2 == 0 else size * 0.38
+            points.append((radius * math.cos(angle), radius * math.sin(angle)))
+        return points
     if shape == "line": return [(-size,0.0),(size,0.0)]
     raise SystemExit("unknown shape: "+shape)
 
-def make_spec(cfg):
-    lat0, lon0 = float(cfg["lat"]), float(cfg["lon"])
-    en = shape_enu(cfg["shape"], float(cfg["size"]), int(cfg["n"]))
-    wps = [dict(zip(("lat","lon"), to_latlon(lat0, lon0, e, n))) for e, n in en]
-    for w in wps: w.update(alt=float(cfg["alt"]), hspeed=float(cfg["hspeed"]), vspeed=float(cfg["vspeed"]))
-    hlat = cfg.get("h_lat"); hlon = cfg.get("h_lon")
-    if hlat is None or hlon is None:
-        hlat, hlon = to_latlon(lat0, lon0, 0.0, min(n for _, n in en) - float(cfg.get("h_below", 60)))
-    return {"takeoff":{"lat":hlat,"lon":hlon,"height":float(cfg.get("h_height",50)),"horSpeed":float(cfg.get("h_hspeed",5)),"verSpeed":float(cfg.get("h_vspeed",2))},
-            "waypoints":wps,"closed":bool(cfg.get("closed")),"takeOffHeight":float(cfg.get("takeoff_height",10.0))}
 
 # ---------- preview ----------
 def render_png(spec, path, style="paper", compass="N", wind=None, title=None):
@@ -134,12 +136,22 @@ def main():
         p.add_argument(k, type=int if k == "--n" else float)
     p.add_argument("--closed", choices=["true","false"]); p.add_argument("--spec", required=True); p.add_argument("--preview", required=True)
     p.add_argument("--style", default="report"); p.add_argument("--compass", default="N"); p.add_argument("--wind"); p.add_argument("--title")
-    p.add_argument("--heading", type=float); p.add_argument("--heading-edge", default="1-2"); p.add_argument("--h-rel"); p.add_argument("--h-dms"); p.add_argument("--delay", type=float); p.add_argument("--turn"); p.add_argument("--alts"); p.add_argument("--max-points", type=int, default=64)
+    p.add_argument("--heading", type=float); p.add_argument("--heading-edge", default="1-2"); p.add_argument("--h-rel")
+    p.add_argument("--h-dms", help="带 N/S/E/W 的经纬度可用任意顺序；无方向后缀时按纬度、经度")
+    p.add_argument("--delay", type=float); p.add_argument("--turn"); p.add_argument("--alts"); p.add_argument("--max-points", type=int, default=64)
     m = sp.add_parser("make"); m.add_argument("spec"); m.add_argument("out"); m.add_argument("--preview")
     m.add_argument("--style", default="report"); m.add_argument("--compass", default="N"); m.add_argument("--wind"); m.add_argument("--title")
     e = sp.add_parser("encode"); e.add_argument("json"); e.add_argument("out")
     d = sp.add_parser("decode"); d.add_argument("ld"); d.add_argument("--out")
-    v = sp.add_parser("verify"); v.add_argument("ld")
+    v = sp.add_parser(
+        "verify", help="检查本地路线数据，不代表通过凌动导入验证",
+        description="只检查文件自身的路线结构及坐标，不启动凌动，不验证题意或可飞行性。"
+    )
+    v.add_argument("ld")
+    fixed = sp.add_parser("fixed-stop", help="沿用符合已验证结构的原版三点闭合样本，只改固定停留")
+    fixed.add_argument("original_ld")
+    fixed.add_argument("out_ld")
+    fixed.add_argument("--seconds", required=True, type=int, choices=(1, 2, 3, 4, 5))
     ed = sp.add_parser("edit"); ed.add_argument("in_ld"); ed.add_argument("out_ld")
     ed.add_argument("--takeoff"); ed.add_argument("--set-point", action="append", default=[])
     ed.add_argument("--alt-all", type=float); ed.add_argument("--hspeed-all", type=float); ed.add_argument("--vspeed-all", type=float)
@@ -170,13 +182,22 @@ def main():
         for k in ("shape","lat","lon","size","n","alt","hspeed","vspeed"):
             if k not in cfg: cfg[k] = {"shape":"heart","lat":28.5239,"lon":115.27,"size":12,"n":32,"alt":30,"hspeed":4,"vspeed":2}[k]
         spec = make_spec(cfg)
+        validate_spec(spec)
         for k in ("shape","size","n","closed"): spec.setdefault(k, cfg.get(k))
         spec["title"] = {"heart":"爱心航线","circle":"圆形航线","square":"方形航线","triangle":"三角航线","star":"星形航线","line":"直线航线","hexagon":"六边形航线","pentagon":"五边形航线","pent5":"五边形航线"}.get(cfg["shape"], cfg["shape"])
-        Path(a.spec).write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding="utf-8")
-        render_png(spec, a.preview, a.style, a.compass, a.wind, a.title); print(json.dumps(summary(build_from_spec(spec)), ensure_ascii=False)); print("preview:", a.preview, "spec:", a.spec)
+        overview = json.dumps(summary(_build_only(spec)), ensure_ascii=False)
+        publish_preview_pair(
+            spec, a.spec, a.preview,
+            lambda png: render_png(spec, png, a.style, a.compass, a.wind, a.title)
+        )
+        print(overview)
+        print("preview:", a.preview, "spec:", a.spec)
         return 0
     if a.cmd == "make":
-        spec = json.loads(Path(a.spec).read_text(encoding="utf-8")); obj = build(spec, a.out)
+        spec = json.loads(Path(a.spec).read_text(encoding="utf-8"))
+        validate_spec(spec)
+        check_observed_import_loss(spec.get("closed", False), spec["waypoints"])
+        obj = build(spec, a.out)
         if a.preview: render_png(spec, a.preview, a.style, a.compass, a.wind, a.title)
         print(json.dumps(summary(obj), ensure_ascii=False)); return 0
     if a.cmd == "encode":
@@ -188,22 +209,34 @@ def main():
         return 0
     if a.cmd == "verify":
         print(json.dumps(summary(decrypt_ld(a.ld)), ensure_ascii=False)); return 0
+    if a.cmd == "fixed-stop":
+        report = write_fixed_stop_template(
+            a.original_ld, a.out_ld, a.seconds, read_file=decrypt_ld, write_file=encrypt_ld
+        )
+        print(json.dumps(report, ensure_ascii=False)); return 0
     if a.cmd == "edit":
         obj = decrypt_ld(a.in_ld); pts = obj["routeDesign"]["points"]
         if a.takeoff:
-            t = [float(x) for x in a.takeoff.split(",")]; pts[0]["lat"], pts[0]["lon"] = t[0], t[1]
+            t = split_fields(a.takeoff, 2, 5, "H")
+            pts[0]["lat"], pts[0]["lon"] = checked_coordinates(t[0], t[1], "起飞点 H 的")
             for i, k in enumerate(("height","horSpeed","verSpeed"), 2):
-                if len(t) > i: pts[0][k] = t[i]
+                if len(t) > i: pts[0][k] = finite(t[i], "起飞点参数")
         for s_ in a.set_point:
             for one in s_.split(";"):
-                f = [float(x) for x in one.split(",")]; i = int(f[0])
-                w = pts[i]; w["lat"], w["lon"] = f[1], f[2]
+                fields = split_fields(one, 3, 6, "航点")
+                i = checked_waypoint_index(fields[0], len(pts)-1)
+                w = pts[i]
+                w["lat"], w["lon"] = checked_coordinates(fields[1], fields[2], f"航点 {i} 的")
                 for j, k in enumerate(("height","horSpeed","verSpeed"), 3):
-                    if len(f) > j: w[k] = f[j]
+                    if len(fields) > j: w[k] = finite(fields[j], f"航点 {i} 的参数")
+        overrides = {key: finite(value, label) for key, value, label in
+                     (("height", a.alt_all, "高度"), ("horSpeed", a.hspeed_all, "水平速度"),
+                      ("verSpeed", a.vspeed_all, "垂直速度")) if value is not None}
         for w in pts[1:]:
-            if a.alt_all is not None: w["height"] = a.alt_all
-            if a.hspeed_all is not None: w["horSpeed"] = a.hspeed_all
-            if a.vspeed_all is not None: w["verSpeed"] = a.vspeed_all
+            w.update(overrides)
+        validate_point_rows(pts)
+        closed = (a.closed == "true") if a.closed is not None else obj["routeDesign"].get("closed", False)
+        check_observed_import_loss(closed, pts[1:])
         if a.closed: obj["routeDesign"]["closed"] = (a.closed == "true")
         rebuild(obj); encrypt_ld(obj, a.out_ld); print(json.dumps(summary(obj), ensure_ascii=False)); return 0
     return 0
@@ -249,21 +282,14 @@ def _limit_pts(pts, maxp):
 
 # ================= business additions =================
 import re as _re
-TURN_ALIAS = {"协调转弯":"cooperation","停止转弯":"noCooperation","定点转弯":"loiterCooperation",
-              "cooperation":"cooperation","noCooperation":"noCooperation","loiterCooperation":"loiterCooperation"}
+# Original names are distinct; recognizing a name does not establish that
+# the native task records can be rebuilt correctly for that mode.
+TURN_ALIAS = {"协调转弯":"cooperation","停止转弯":"stop","定点转弯":"loiterCooperation",
+              "自适应协调转弯":"adjustCooperation","不转弯":"noCooperation",
+              "cooperation":"cooperation","stop":"stop","loiterCooperation":"loiterCooperation",
+              "adjustCooperation":"adjustCooperation","noCooperation":"noCooperation"}
 _DIRS = {"N":0,"NE":45,"E":90,"SE":135,"S":180,"SW":225,"SWE":225,"W":270,"NW":315,
          "ES":135,"EN":45,"WN":315,"WS":225,"NE":45,"SE":135,"SW":225,"NW":315}
-def _dms_one(x):
-    x = str(x).strip()
-    neg = -1 if (x.startswith("-") or x.upper().endswith(("W","S"))) else 1
-    m = _re.findall(r"\d+(?:\.\d+)?", x)
-    if not m: return float(x)
-    v = [float(a) for a in m[:3]]
-    d = v[0] if len(v) == 1 else (v[0]+v[1]/60 if len(v) == 2 else v[0]+v[1]/60+v[2]/3600)
-    return neg*d
-def parse_latlon(s):
-    parts = [p for p in _re.split(r"[,，]", str(s)) if p.strip()]
-    return _dms_one(parts[0]), _dms_one(parts[1])
 def parse_bearing(x):
     if isinstance(x,(int,float)): return float(x)%360
     s=str(x).strip(); up=s.upper().replace(" ","")
@@ -287,14 +313,25 @@ def _pt(id_, lat, lon, alt, h=4.0, v=2.0, delay=0.0, turn="cooperation"):
     return {"id":id_,"type":"normal","lat":float(lat),"lon":float(lon),"height":float(alt),"horSpeed":float(h),"verSpeed":float(v),
             "commands":[],"require":{"kind":"copter","delay":float(delay),"turn":TURN_ALIAS.get(turn,turn),"climb":"cooperation","stopYaw":None,"flightYaw":None}}
 def make_spec(cfg):
-    lat0, lon0 = float(cfg["lat"]), float(cfg["lon"])
+    lat0, lon0 = checked_coordinates(cfg["lat"], cfg["lon"], "图形中心的")
     if cfg.get("enu"):
         en = [(float(p[0]), float(p[1])) for p in cfg["enu"]]
     else:
         en = shape_enu2(cfg["shape"], float(cfg["size"]), int(cfg["n"]))
     if cfg.get("max_points"): en = _limit_pts(en, int(cfg["max_points"]))
+    if not en:
+        raise ValueError("预览数据至少需要一个航点")
     hlat, hlon = cfg.get("h_lat"), cfg.get("h_lon")
-    if cfg.get("h_dms"): hlat, hlon = parse_latlon(cfg["h_dms"])
+    if cfg.get("h_dms"):
+        if hlat is not None or hlon is not None:
+            raise ValueError("H 的十进制度坐标和带方向的坐标只能选一种")
+        hlat, hlon = parse_latlon(cfg["h_dms"])
+    elif hlat is not None or hlon is not None:
+        if hlat is None or hlon is None:
+            raise ValueError("须同时提供 H 纬度和 H 经度")
+        hlat, hlon = checked_coordinates(hlat, hlon, "起飞点 H 的")
+    if hlat is not None and cfg.get("h_rel"):
+        raise ValueError("H 的绝对坐标和相对位置只能选一种")
     if cfg.get("via"):
         if hlat is None or hlon is None: raise SystemExit("via 需要 H 坐标（--h-lat/--h-lon 或 --h-dms）")
         e0 = n0 = 0.0
@@ -304,9 +341,14 @@ def make_spec(cfg):
             e0 += math.sin(math.radians(bb)) * ds; n0 += math.cos(math.radians(bb)) * ds
         vlat, vlon = to_latlon(hlat, hlon, e0, n0)
     if cfg.get("heading") is not None:
-        i, j = [int(x)-1 for x in str(cfg.get("heading_edge","1-2")).split("-")]
+        edge = str(cfg.get("heading_edge","1-2")).split("-")
+        if len(edge) != 2:
+            raise ValueError("基准边需要两个航点编号，例如 1-2")
+        i, j = [checked_waypoint_index(k, len(en))-1 for k in edge]
+        if i == j or en[i] == en[j]:
+            raise ValueError("基准边不能使用同一点")
         b0 = math.degrees(math.atan2(en[j][0]-en[i][0], en[j][1]-en[i][1])) % 360
-        dr = math.radians(b0 - float(cfg["heading"])); c, s = math.cos(dr), math.sin(dr)
+        dr = math.radians(b0 - finite(cfg["heading"], "基准方位角")); c, s = math.cos(dr), math.sin(dr)
         en = [(e*c - nn*s, e*s + nn*c) for e, nn in en]
     if cfg.get("via"):
         lat0, lon0 = to_latlon(vlat, vlon, -en[0][0], -en[0][1])
@@ -320,10 +362,13 @@ def make_spec(cfg):
         if cfg.get("delay") is not None: w["delay"] = float(cfg["delay"])
         if cfg.get("turn"): w["turn"] = TURN_ALIAS.get(cfg["turn"], cfg["turn"])
         wps.append(w)
-    hlat, hlon = cfg.get("h_lat"), cfg.get("h_lon")
-    if cfg.get("h_dms"): hlat, hlon = parse_latlon(cfg["h_dms"])
-    if (hlat is None or hlon is None) and cfg.get("h_rel"):
-        i, dr, dist = str(cfg["h_rel"]).split(","); i=int(i)-1; b=parse_bearing(dr); dist=float(dist)
+    if hlat is None and cfg.get("h_rel"):
+        index, dr, dist = split_fields(str(cfg["h_rel"]), 3, 3, "H 相对位置")
+        i = checked_waypoint_index(index, len(wps))-1
+        b = parse_bearing(dr)
+        dist = finite(dist, "H 相对距离")
+        if dist < 0:
+            raise ValueError("H 相对距离不能为负")
         wp=wps[i]
         hlat, hlon = to_latlon(wp["lat"], wp["lon"], math.sin(math.radians(b))*dist, math.cos(math.radians(b))*dist)
     if hlat is None or hlon is None:
@@ -346,4 +391,9 @@ def build(spec, out_path):
     rebuild(obj); encrypt_ld(obj,out_path); return obj
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except PreviewOutputError as exc:
+        sys.exit(f"预览输出失败：{exc}")
+    except ValueError as exc:
+        sys.exit(f"航线参数错误：{exc}")

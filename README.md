@@ -1,6 +1,6 @@
 # lido-ld-skills
 
-纯离线生成 / 编辑 **凌动地面站 (LingDong Ground Station) `.ld`** 航线文件，不启动地面站、不联网。
+纯离线生成 / 编辑 **凌动地面站 (LingDong Ground Station) `.ld`** 航线文件，限离线课堂。本地读回不代表凌动实导；见[兼容性与验收](references/compatibility-evidence.md)。
 
 ## 流程（智能体）
 1. `plan` 生成预览 PNG（+ spec.json）给用户看；
@@ -30,20 +30,20 @@ python scripts/ld_route.py make route.spec.json out.ld --preview out.png
 ## 其他命令
 ```bash
 python scripts/ld_route.py edit in.ld out.ld --takeoff 28.521,115.272,50,5,2 \
-  --set-point "1,28.5203,115.2688,35,5,3" --alt-all 30 --hspeed-all 4 --vspeed-all 2 --closed true
-python scripts/ld_route.py decode in.ld out.json
+  --set-point "1,28.5203,115.2688,35,5,3" --alt-all 30 --hspeed-all 4 --vspeed-all 2 --closed false
+python scripts/ld_route.py decode in.ld --out out.json
 python scripts/ld_route.py encode in.json out.ld
 python scripts/ld_route.py verify out.ld
 ```
 
 
 ## 业务参数（对齐练习题/考试题型）
-- **坐标 DMS**：`--h-dms "115°16'02\"E,28°31'32\"N"`（或十进制度）。
+- **坐标 DMS**：`--h-dms "115°16'02\"E,28°31'32\"N"`。带 N/S/E/W 时按方向识别，不限顺序；无方向后缀的十进制度用「纬度,经度」。H 要独立指定，航点从 1 开始。
 - **航向角**：`--heading 145 --heading-edge 1-2` 把 ①→② 方位对齐到 145°（任意边用 `i-j`）。
 - **H 相对某点**：`--h-rel "1,ES,80"`（H 在①的 ES 方向 80m）；方向支持 N/NE/E/SE/S/SW/SWE/W/NW 及“南偏东15°”这种写法。
 - **高度**：`--alt 30` 全部，或 `--alts 20,25,30,20` 逐点；H 高 `--h-height`。
 - **停留**：`--delay 2`（秒，写进每航点 require.delay）。
-- **转弯**：`--turn 停止转弯` / `--turn 协调转弯` / `--turn 定点转弯`（映射为 noCooperation / cooperation / loiterCooperation）。
+- **转弯**：`--turn 停止转弯` / `--turn 协调转弯` / `--turn 定点转弯`，也可识别「自适应协调转弯」「不转弯」。停止转弯和不转弯是两种设置；能识别名称不代表已能重建或导入。
 - **闭合**：`--closed true|false`。
 - 风向 → 航向换算：`python -c "from ld_route import parse_bearing; w=parse_bearing('SW'); print('顺风',(w+180)%360,'逆风',w)"` → 顺风 45°、逆风 225°。把结果给 `--heading`，`--heading-edge` 选对应边（如 "3-2"）。
 
@@ -59,6 +59,12 @@ python scripts/ld_route.py verify out.ld
 - `--style report`：宽幅卡片（左：地图+指北箭头+比例尺+图例+分段距离标签；右：坐标核对表/X东Y北、H经纬度、方向与闭合；底：题面条件条+说明）。
 - **每段显示距离与方位**（标签“长度·方位”，如“100.1米·89°”；自动避让、倒置自动翻转）；blueprint 等风格也带分段距离标签。
 - 其余风格仍可用：paper/blueprint/neon/sunset/topo/radar/chalk/glass/aero/poster。
+
+## 可读性与验证
+- 已复现：闭合路线同时指定定点转弯和正数停留时，原版若降级导入会丢掉这两项。CLI 会停止生成或重建这类 .ld，以免交付不完整的文件；仍可生成预览。不要把普通闭合测试通过当作这类参数已兼容。
+- `plan` 成功时才发布配套 JSON 和 PNG；已有文件不会被覆盖。重做请换两个新文件名，PNG 名须以 `.png` 结尾。
+- CLI 默认的 report 是浅色课堂核对图：H 与航点独立标示、方向和米制比例尺、右侧坐标表、下方题目条件；密集时只省略文字标注，不删绘图点。需要 CJK 字体，可用 LD_PREVIEW_FONT 指定本机字体文件。
+- \`verify\` 仅检查本地文件自身的数据结构和坐标，不能替代凌动导入回读或验证题意。
 
 ## 格式
 `0024` + base64(16B IV) + base64(AES-256-SIC(CTR)/PKCS7(JSON))；明文 JSON 顶层 cTakeOffHeight/missionItems/routeDesign。

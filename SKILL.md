@@ -1,6 +1,6 @@
 ---
 name: ld-route-offline
-description: 纯离线生成/编辑凌动地面站 .ld 路线（无需地面站/联网）。支持模板 shapes：heart/circle/square/triangle/star/line/任意航点，生成预览图确认后再输出 .ld；起飞点 H 与每个航点的高度/速度/经纬度都可调；支持解码/编码/编辑 .ld。当用户说“画路线/生成 .ld/爱心航线/设置起飞点/调节航点/预览航线”时使用。
+description: 离线课堂路线预览、用户原版 .ld 的无损重导与受限的本地生成；本地读回不代表凌动导入通过。支持模板 shapes：heart/circle/square/triangle/star/line/任意航点，生成预览图确认后再输出 .ld；起飞点 H 与每个航点的高度/速度/经纬度都可调；支持解码/编码/编辑 .ld。当用户说“画路线/生成 .ld/爱心航线/设置起飞点/调节航点/预览航线”时使用。
 license: MIT
 compatibility: "Python 3.9+；pip install pycryptodome pillow。纯离线。"
 metadata:
@@ -9,7 +9,14 @@ metadata:
 
 # ld-route-offline — 离线 .ld 路线生成器
 
-## 标准流程（必须按顺序执行）
+**必读：**先看[智能体使用规范](references/agent-guidelines.md)。按确认输入、同源预览、离线核验和凌动实导分层交付，缺关键参数时不要猜。
+
+## 先判断是哪类文件任务
+- 同一原版路线、同样设置：按[兼容性与验收](references/compatibility-evidence.md)保存新文件并逐项对照，不经几何重建删掉原版记录。
+- 原版三点图只改定点停留：有同一原版闭合、不循环、三个点已是定点且停留同值的模板时，可用固定停留模板入口；范围及命令见[兼容性与验收](references/compatibility-evidence.md)。此入口不切换转弯模式，不改 H、航点或终止设置。
+- 新图形或其他改参数：不套用原件任务记录；只交付已核对范围并标明实际验收层级。未证实的闭合、定点停留、循环与分段不能称为可导入。
+
+## 新路线预览流程（必须按顺序执行）
 1. **先画预览图**：`plan` 生成 PNG（+ spec JSON），把 PNG 发给用户看。
 2. **等用户确认**路线是否可行（未确认绝不 make）。
 3. **问用户**：继续生成 `.ld`，还是重新修改参数？
@@ -32,10 +39,10 @@ python scripts/ld_route.py make route.spec.json out.ld --preview out.png
 
 # 3) 修改
 python scripts/ld_route.py edit in.ld out.ld --takeoff 28.521,115.272,50,5,2 \
-  --set-point "1,28.5203,115.2688,35,5,3" --alt-all 30 --hspeed-all 4 --vspeed-all 2 --closed true
+  --set-point "1,28.5203,115.2688,35,5,3" --alt-all 30 --hspeed-all 4 --vspeed-all 2 --closed false
 
 # 4) 解码 / 编码 / 校验 / 模板列表
-python scripts/ld_route.py decode in.ld out.json
+python scripts/ld_route.py decode in.ld --out out.json
 python scripts/ld_route.py encode in.json out.ld
 python scripts/ld_route.py verify out.ld
 python scripts/ld_route.py templates
@@ -46,6 +53,8 @@ python scripts/ld_route.py templates
 
 
 ## 预览样式（10种，均内置指南针/比例尺/图例/编号）
+- 已复现：闭合路线同时指定定点转弯和正数停留时，原版若降级导入会丢掉这两项。CLI 会停止生成或重建这类 .ld，以免交付不完整的文件；仍可生成预览。不要把普通闭合测试通过当作这类参数已兼容。
+- `plan` 成功时才发布配套 JSON 和 PNG；已有文件不会被覆盖。重做请换两个新文件名，PNG 名须以 `.png` 结尾。
 `paper blueprint neon sunset topo radar chalk glass aero poster`；`plan --style <name>`（默认 paper）。
 - 指南针：`--compass N|NE|E|SE|S|SW|SWE|W|NW` 或 0-360 数值（0=正北，顺时针）；地图按该基准方向朝上，罗盘标注 REF。
 - 风向：`--wind 270`（可选）在罗盘上画 W 箭头。
@@ -59,12 +68,12 @@ python scripts/ld_route.py plan --template heart --lat 28.5239 --lon 115.27 --st
 
 
 ## 业务参数（对齐练习题/考试题型）
-- **坐标 DMS**：`--h-dms "115°16'02\"E,28°31'32\"N"`（或十进制度）。
+- **坐标 DMS**：`--h-dms "115°16'02\"E,28°31'32\"N"`。带 N/S/E/W 时按方向识别，不限顺序；无方向后缀的十进制度用「纬度,经度」。H 要独立指定，航点从 1 开始。
 - **航向角**：`--heading 145 --heading-edge 1-2` 把 ①→② 方位对齐到 145°（任意边用 `i-j`）。
 - **H 相对某点**：`--h-rel "1,ES,80"`（H 在①的 ES 方向 80m）；方向支持 N/NE/E/SE/S/SW/SWE/W/NW 及“南偏东15°”这种写法。
 - **高度**：`--alt 30` 全部，或 `--alts 20,25,30,20` 逐点；H 高 `--h-height`。
 - **停留**：`--delay 2`（秒，写进每航点 require.delay）。
-- **转弯**：`--turn 停止转弯` / `--turn 协调转弯` / `--turn 定点转弯`（映射为 noCooperation / cooperation / loiterCooperation）。
+- **转弯**：`--turn 停止转弯` / `--turn 协调转弯` / `--turn 定点转弯`，也可识别「自适应协调转弯」「不转弯」。停止转弯和不转弯是两种设置；能识别名称不代表已能重建或导入。
 - **闭合**：`--closed true|false`。
 - 风向 → 航向换算：`python -c "from ld_route import parse_bearing; w=parse_bearing('SW'); print('顺风',(w+180)%360,'逆风',w)"` → 顺风 45°、逆风 225°。把结果给 `--heading`，`--heading-edge` 选对应边（如 "3-2"）。
 
