@@ -61,7 +61,7 @@ python scripts/ld_route.py verify out.ld
 - 其余风格仍可用：paper/blueprint/neon/sunset/topo/radar/chalk/glass/aero/poster。
 
 ## 可读性与验证
-- 已复现：闭合路线同时指定定点转弯和正数停留时，原版若降级导入会丢掉这两项。CLI 会停止生成或重建这类 .ld，以免交付不完整的文件；仍可生成预览。不要把普通闭合测试通过当作这类参数已兼容。
+- **定点转弯 + 停留（含闭合）已实现**：每个航点任务块写入 `MAV_CMD_CONDITION_YAW(115,param1=65.0)` 定点转弯标记和 `MAV_CMD_NAV_DELAY(93,param1=秒)` 停留；闭合时按 `route_order` 重复访问①并带同样记录。3 点闭合/定点/5s 重建 26 条（178×12,16×5,115×4,93×4,20×1），`check_fixed_stop_sample.audit` 通过。尚未在凌动内复验（ground_station_import_tested=false）。
 - `plan` 成功时才发布配套 JSON 和 PNG；已有文件不会被覆盖。重做请换两个新文件名，PNG 名须以 `.png` 结尾。
 - CLI 默认的 report 是浅色课堂核对图：H 与航点独立标示、方向和米制比例尺、右侧坐标表、下方题目条件；密集时只省略文字标注，不删绘图点。需要 CJK 字体，可用 LD_PREVIEW_FONT 指定本机字体文件。
 - \`verify\` 仅检查本地文件自身的数据结构和坐标，不能替代凌动导入回读或验证题意。
