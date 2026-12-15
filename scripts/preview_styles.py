@@ -29,6 +29,7 @@ class _PD:
         kw = dict(kw)
         if kw.get("width"): kw["width"] = max(1, int(round(kw["width"]*self.k)))
         return kw
+    def polygon(self, pts, **kw): return self.d.polygon(self._pts(pts), **self._w(kw))
     def line(self, pts, fill=None, width=1, joint=None):
         return self.d.line(self._pts(pts), fill=fill, width=max(1,int(round(width*self.k))), joint=joint)
     def ellipse(self, box, **kw): return self.d.ellipse([box[0]*self.k, box[1]*self.k, box[2]*self.k, box[3]*self.k], **self._w(kw))
@@ -215,6 +216,7 @@ def style_blueprint(spec, out, cdeg, clabel, wind, title):
     d=_PD(im); d.line(seq, fill=(225,250,255,255), width=3, joint="curve")
     draw_pts(d, geo, (120,240,255,255), r=3, num_color=(200,240,255,255), font=F(12), skip=2)
     draw_H(d, geo, (255,255,255,255), font=F(14))
+    edge_labels(im, geo, spec, color=(220,245,255,255), bg=(8,30,70,200), min_px=55, max_labels=40, fsize=11)
     draw_compass(d, 795, 95, 40, cdeg, (200,235,255,255), _sub(cdeg,clabel), F(12))
     _wind_arrow(d, 795, 95, 40, cdeg, wind, (200,235,255,255), F(11))
     draw_scale(d, 90, 850, geo.k, (200,235,255,255), F(13))
@@ -388,8 +390,140 @@ def style_poster(spec, out, cdeg, clabel, wind, title):
     for i, s in enumerate(stats_lines(spec)): d.text((70, 104+i*18), s, fill=(17,17,17,255), font=F(14))
     _save(im, out)
 
-STYLES = ["paper","blueprint","neon","sunset","topo","radar","chalk","glass","aero","poster"]
-_BY = {"paper":style_paper,"blueprint":style_blueprint,"neon":style_neon,"sunset":style_sunset,"topo":style_topo,
+
+# ===== 分段距离标签 & 报告卡片风格 =====
+def _rot_label(im, cx, cy, text, font, fill=(255,255,255,255), bg=(0,0,0,160), angle=0.0):
+    k=SS
+    tmp=ImageDraw.Draw(im)
+    bb=tmp.textbbox((0,0), text, font=font)
+    tw=int(bb[2]-bb[0]+12*k); th=int(bb[3]-bb[1]+8*k)
+    lab=Image.new("RGBA",(max(tw,1),max(th,1)),bg)
+    dl=ImageDraw.Draw(lab); dl.text((tw/2,th/2),text,font=font,fill=fill,anchor="mm")
+    if angle>90: angle-=180
+    elif angle<-90: angle+=180
+    rl=lab.rotate(angle, expand=1, resample=Image.BICUBIC)
+    im.alpha_composite(rl,(int(cx*k-rl.width/2), int(cy*k-rl.height/2)))
+    return tw, th
+
+def edge_labels(im, geo, spec, color=(255,255,255,255), bg=(0,30,70,190), min_px=55, max_labels=48, fsize=12):
+    pts=list(geo.rot); n=len(pts)
+    if n<2: return
+    segs=[(i,(i+1)%n) for i in range(n)] if spec.get("closed") else [(i,i+1) for i in range(n-1)]
+    font=F(fsize); placed=[]; cnt=0
+    for a,b in segs:
+        if cnt>=max_labels: break
+        sa=geo.M(*pts[a]); sb=geo.M(*pts[b])
+        if math.hypot(sb[0]-sa[0], sb[1]-sa[1]) < min_px: continue
+        e1=pts[b][0]-pts[a][0]; n1=pts[b][1]-pts[a][1]
+        L=math.hypot(e1,n1); br=math.degrees(math.atan2(e1,n1))%360
+        cx=(sa[0]+sb[0])/2; cy=(sa[1]+sb[1])/2
+        if any(abs(cx-p[0])<p[2]/SS*0.62 and abs(cy-p[1])<p[3]/SS*0.62 for p in placed): continue
+        ang=-math.degrees(math.atan2(sb[1]-sa[1], sb[0]-sa[0]))
+        w,h=_rot_label(im,cx,cy,"%g米·%d°"%(round(L,1),round(br)),font,color,bg,ang)
+        placed.append((cx,cy,w,h)); cnt+=1
+
+def _dash(d, p, q, color, width=3, dash=8, gap=6):
+    x1,y1=p; x2,y2=q; L=math.hypot(x2-x1,y2-y1)
+    if L<=0: return
+    ux=(x2-x1)/L; uy=(y2-y1)/L; t=0.0
+    while t<L:
+        t2=min(t+dash,L)
+        d.line([(x1+ux*t,y1+uy*t),(x1+ux*t2,y1+uy*t2)], fill=color, width=width)
+        t=t2+gap
+
+def _turn_cn(t):
+    return {"cooperation":"协调转弯","noCooperation":"停止转弯","loiterCooperation":"定点转弯"}.get(str(t), str(t))
+
+def style_report(spec, out, cdeg, clabel, wind, title):
+    W,H=1400,1000
+    im=_new("RGBA",(W,H),(236,241,237,255)); d=_PD(im)
+    # 头部
+    d.text((64,40),"航线预览", fill=(47,107,95,255), font=F(15))
+    d.text((64,64), title or "航线", fill=(24,44,38,255), font=F(34))
+    d.text((970,70),"平面几何练习 · X向东，Y向北", fill=(100,118,108,255), font=F(15))
+    # 卡片
+    d.rounded_rectangle([40,140,830,830], radius=22, fill=(255,255,255,255))
+    d.rounded_rectangle([850,140,1360,830], radius=22, fill=(255,255,255,255))
+    # 地图网格
+    for gx in range(90,800,55): d.line([(gx,200),(gx,790)], fill=(236,242,237,255))
+    for gy in range(200,790,55): d.line([(90,gy),(800,gy)], fill=(236,242,237,255))
+    geo=Geo(spec, cdeg, (110,250,760,740))
+    col=(47,107,95,255); acc=(169,86,30,255)
+    seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
+    d.line(seq, fill=col, width=5, joint="curve")
+    edge_labels(im, geo, spec, color=(30,60,50,255), bg=(255,255,255,225), min_px=70, max_labels=20, fsize=11)
+    for i in range(len(geo.rot)):
+        x,y=geo.pt(i)
+        d.ellipse([x-15,y-15,x+15,y+15], fill=col)
+        d.text((x,y), str(i+1), fill=(255,255,255,255), font=F(16), anchor="mm")
+    # 起飞点 H 与虚线
+    if geo.rot:
+        p1=geo.pt(0); hp=geo.H()
+        _dash(d, hp, p1, acc, width=3)
+        e,n=geo.en[0]; L=math.hypot(e,n); br=math.degrees(math.atan2(e,n))%360
+        mx=(hp[0]+p1[0])/2; my=(hp[1]+p1[1])/2
+        ang=-math.degrees(math.atan2(p1[1]-hp[1], p1[0]-hp[0]))
+        _rot_label(im, mx, my, "%g米·%d°"%(round(L,1),round(br)), F(11), (120,60,10,255), (255,255,255,225), ang)
+    hx,hy=geo.H()
+    d.ellipse([hx-17,hy-17,hx+17,hy+17], fill=acc)
+    d.text((hx,hy), "H", fill=(255,255,255,255), font=F(17), anchor="mm")
+    d.text((hx-8,hy-44), "起飞点", fill=acc, font=F(14))
+    # 指北箭
+    ax,ay=100,215
+    d.line([(ax,ay),(ax,ay-40)], fill=(60,80,70,255), width=3)
+    d.polygon([(ax-9,ay-34),(ax+9,ay-34),(ax,ay-58)], fill=(60,80,70,255))
+    d.text((ax-14,ay-82), "北", fill=(60,80,70,255), font=F(16))
+    # 比例尺
+    draw_scale(d, 100, 790, geo.k, (40,60,52,255), F(13))
+    # 图例
+    _dash(d, (430,792), (490,792), acc, width=3, dash=8, gap=5)
+    d.text((500,784), "起飞点至首点", fill=(60,80,70,255), font=F(13))
+    d.line([(640,792),(700,792)], fill=col, width=4)
+    d.text((710,784), ("闭合航线" if spec.get("closed") else "航线"), fill=(60,80,70,255), font=F(13))
+    # 右侧坐标核对
+    d.text((880,158), "坐标核对", fill=(30,48,42,255), font=F(24))
+    d.text((1200,166), "单位: 米", fill=(100,118,108,255), font=F(13))
+    d.line([(880,206),(1330,206)], fill=(222,232,226,255), width=2)
+    d.text((880,218), "点位", fill=(100,118,108,255), font=F(14))
+    d.text((1010,218), "X (东)", fill=(100,118,108,255), font=F(14))
+    d.text((1180,218), "Y (北)", fill=(100,118,108,255), font=F(14))
+    rows=[("H",0.0,0.0)]+[(str(i+1),e,n) for i,(e,n) in enumerate(geo.en)]
+    maxrows=8; yy=252
+    for i,(nm,e,n) in enumerate(rows[:maxrows]):
+        c=acc if nm=="H" else (40,60,55,255)
+        d.text((880,yy), nm, fill=c, font=F(16))
+        d.text((1010,yy), "%.4f"%e, fill=c, font=F(16))
+        d.text((1180,yy), "%.4f"%n, fill=c, font=F(16))
+        yy+=31
+    if len(rows)>maxrows:
+        d.text((880,yy), "… 共 %d 个点" % len(rows), fill=(110,120,112,255), font=F(13))
+    h=spec["takeoff"]
+    d.text((880,570), "H 的题设经纬度", fill=(30,48,42,255), font=F(16))
+    d.text((880,598), "东经 %.4f° 北纬 %.4f°"%(h["lon"],h["lat"]), fill=(45,65,58,255), font=F(15))
+    d.text((880,650), "方向与闭合", fill=(30,48,42,255), font=F(16))
+    lines=[]
+    if geo.en:
+        e,n=geo.en[0]; L=math.hypot(e,n); br=math.degrees(math.atan2(e,n))%360
+        lines.append("H→1 方位 %.0f° 距离 %g 米（反向 %s）" % (br, round(L,1), _sub(cdeg, clabel)))
+    if len(geo.en)>1:
+        e=geo.en[1][0]-geo.en[0][0]; n=geo.en[1][1]-geo.en[0][1]
+        lines.append("1→2 航向 %.0f°" % (math.degrees(math.atan2(e,n))%360))
+    lines.append("闭合方式: %s" % ("按 1→2→…→1 闭合" if spec.get("closed") else "不闭合"))
+    for i,s in enumerate(lines): d.text((880,682+i*26), s, fill=(45,65,58,255), font=F(14))
+    # 底部题面条件
+    w0=spec["waypoints"][0] if spec.get("waypoints") else {}
+    cond="高度 %g 米 · 水平 %g 米/秒 · 垂直 %g 米/秒 · %s · 各点停留 %g 秒 · %s" % (
+        w0.get("alt",30), w0.get("hspeed",4), w0.get("vspeed",2), _turn_cn(w0.get("turn","cooperation")),
+        w0.get("delay",0), "闭合" if spec.get("closed") else "不闭合")
+    d.rounded_rectangle([40,860,1360,930], radius=14, fill=(255,255,255,255))
+    d.text((64,882), "题面条件", fill=(47,107,95,255), font=F(16))
+    d.text((160,882), cond, fill=(45,65,58,255), font=F(15))
+    d.text((64,954), "方位角由正北顺时针量取。图为平面示意，非实际地理地图。", fill=(120,132,124,255), font=F(13))
+    d.text((1180,954), "航线预览示意图", fill=(120,132,124,255), font=F(13))
+    _save(im, out)
+
+STYLES = ["report","paper","blueprint","neon","sunset","topo","radar","chalk","glass","aero","poster"]
+_BY = {"report":style_report,"paper":style_paper,"blueprint":style_blueprint,"neon":style_neon,"sunset":style_sunset,"topo":style_topo,
        "radar":style_radar,"chalk":style_chalk,"glass":style_glass,"aero":style_aero,"poster":style_poster}
 
 def render(spec, out, style="paper", compass="N", wind=None, title=None):

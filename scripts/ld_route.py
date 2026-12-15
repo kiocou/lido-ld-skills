@@ -133,10 +133,10 @@ def main():
     for k in ("--lat","--lon","--size","--n","--alt","--hspeed","--vspeed","--h-below","--h-lat","--h-lon","--h-height","--h-hspeed","--h-vspeed","--takeoff-height"):
         p.add_argument(k, type=int if k == "--n" else float)
     p.add_argument("--closed", choices=["true","false"]); p.add_argument("--spec", required=True); p.add_argument("--preview", required=True)
-    p.add_argument("--style", default="blueprint"); p.add_argument("--compass", default="N"); p.add_argument("--wind"); p.add_argument("--title")
+    p.add_argument("--style", default="report"); p.add_argument("--compass", default="N"); p.add_argument("--wind"); p.add_argument("--title")
     p.add_argument("--heading", type=float); p.add_argument("--heading-edge", default="1-2"); p.add_argument("--h-rel"); p.add_argument("--h-dms"); p.add_argument("--delay", type=float); p.add_argument("--turn"); p.add_argument("--alts"); p.add_argument("--max-points", type=int, default=64)
     m = sp.add_parser("make"); m.add_argument("spec"); m.add_argument("out"); m.add_argument("--preview")
-    m.add_argument("--style", default="blueprint"); m.add_argument("--compass", default="N"); m.add_argument("--wind"); m.add_argument("--title")
+    m.add_argument("--style", default="report"); m.add_argument("--compass", default="N"); m.add_argument("--wind"); m.add_argument("--title")
     e = sp.add_parser("encode"); e.add_argument("json"); e.add_argument("out")
     d = sp.add_parser("decode"); d.add_argument("ld"); d.add_argument("--out")
     v = sp.add_parser("verify"); v.add_argument("ld")
