@@ -53,7 +53,7 @@ python scripts/ld_route.py templates
 
 
 ## 预览样式（10种，均内置指南针/比例尺/图例/编号）
-- 已复现：闭合路线同时指定定点转弯和正数停留时，原版若降级导入会丢掉这两项。CLI 会停止生成或重建这类 .ld，以免交付不完整的文件；仍可生成预览。不要把普通闭合测试通过当作这类参数已兼容。
+- **定点转弯 + 停留（含闭合）已支持并经实机导入验证**：停留用 `mavCmd 93`（param1=秒）；定点转弯用每个访问块的**第4条 178**（param1=0，param2=-1，param3=-1；不转弯=1，自适应协调=2）；顺序 `3×178速度 + [178转弯] + 16航点 + 93停留`；闭合按 `route_order` 重复访问①并带同样记录。原版 1S–5S / 转弯模式样本对照；用户已成功导入 2.5s 定点版。
 - `plan` 成功时才发布配套 JSON 和 PNG；已有文件不会被覆盖。重做请换两个新文件名，PNG 名须以 `.png` 结尾。
 `paper blueprint neon sunset topo radar chalk glass aero poster`；`plan --style <name>`（默认 paper）。
 - 指南针：`--compass N|NE|E|SE|S|SW|SWE|W|NW` 或 0-360 数值（0=正北，顺时针）；地图按该基准方向朝上，罗盘标注 REF。
