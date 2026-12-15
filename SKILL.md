@@ -57,6 +57,17 @@ python scripts/ld_route.py plan --template heart --lat 28.5239 --lon 115.27 --st
 ```
 `make route.spec.json out.ld --preview out.png --style paper --compass N`
 
+
+## 业务参数（对齐练习题/考试题型）
+- **坐标 DMS**：`--h-dms "115°16'02\"E,28°31'32\"N"`（或十进制度）。
+- **航向角**：`--heading 145 --heading-edge 1-2` 把 ①→② 方位对齐到 145°（任意边用 `i-j`）。
+- **H 相对某点**：`--h-rel "1,ES,80"`（H 在①的 ES 方向 80m）；方向支持 N/NE/E/SE/S/SW/SWE/W/NW 及“南偏东15°”这种写法。
+- **高度**：`--alt 30` 全部，或 `--alts 20,25,30,20` 逐点；H 高 `--h-height`。
+- **停留**：`--delay 2`（秒，写进每航点 require.delay）。
+- **转弯**：`--turn 停止转弯` / `--turn 协调转弯` / `--turn 定点转弯`（映射为 noCooperation / cooperation / loiterCooperation）。
+- **闭合**：`--closed true|false`。
+- 风向 → 航向换算：`python -c "from ld_route import parse_bearing; w=parse_bearing('SW'); print('顺风',(w+180)%360,'逆风',w)"` → 顺风 45°、逆风 225°。把结果给 `--heading`，`--heading-edge` 选对应边（如 "3-2"）。
+
 ## 格式
 - 容器：`0024` + base64(16B IV) + base64(AES-256-SIC(CTR,nonce 空,初值 IV)/PKCS7(JSON))
 - 明文 JSON：cTakeOffHeight / missionItems / routeDesign（points[0]=H，geometry WGS84-ENU，closed/loop）

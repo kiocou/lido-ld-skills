@@ -134,6 +134,7 @@ def main():
         p.add_argument(k, type=int if k == "--n" else float)
     p.add_argument("--closed", choices=["true","false"]); p.add_argument("--spec", required=True); p.add_argument("--preview", required=True)
     p.add_argument("--style", default="paper"); p.add_argument("--compass", default="N"); p.add_argument("--wind"); p.add_argument("--title")
+    p.add_argument("--heading", type=float); p.add_argument("--heading-edge", default="1-2"); p.add_argument("--h-rel"); p.add_argument("--h-dms"); p.add_argument("--delay", type=float); p.add_argument("--turn"); p.add_argument("--alts")
     m = sp.add_parser("make"); m.add_argument("spec"); m.add_argument("out"); m.add_argument("--preview")
     m.add_argument("--style", default="paper"); m.add_argument("--compass", default="N"); m.add_argument("--wind"); m.add_argument("--title")
     e = sp.add_parser("encode"); e.add_argument("json"); e.add_argument("out")
@@ -163,6 +164,9 @@ def main():
             v = getattr(a, k, None)
             if v is not None: cfg[k] = v
         if a.closed: cfg["closed"] = (a.closed == "true")
+        for k in ("heading","heading_edge","h_rel","h_dms","delay","turn","alts"):
+            v = getattr(a, k, None)
+            if v is not None: cfg[k] = v
         for k in ("shape","lat","lon","size","n","alt","hspeed","vspeed"):
             if k not in cfg: cfg[k] = {"shape":"heart","lat":28.5239,"lon":115.27,"size":12,"n":32,"alt":30,"hspeed":4,"vspeed":2}[k]
         spec = make_spec(cfg)
@@ -220,6 +224,89 @@ def _build_only(spec):
            "routeDesign": {"version":1,"missionSequence":[],"points":pts,"takeoff":None,"landing":None,"geometry":{},
                            "closed":bool(spec.get("closed", False)),"enter":1,"end":0,"over":"rtl","loop":[0,1,1,"all"]}}
     rebuild(obj); return obj
+
+
+# ================= business additions =================
+import re as _re
+TURN_ALIAS = {"协调转弯":"cooperation","停止转弯":"noCooperation","定点转弯":"loiterCooperation",
+              "cooperation":"cooperation","noCooperation":"noCooperation","loiterCooperation":"loiterCooperation"}
+_DIRS = {"N":0,"NE":45,"E":90,"SE":135,"S":180,"SW":225,"SWE":225,"W":270,"NW":315,
+         "ES":135,"EN":45,"WN":315,"WS":225,"NE":45,"SE":135,"SW":225,"NW":315}
+def _dms_one(x):
+    x = str(x).strip()
+    neg = -1 if (x.startswith("-") or x.upper().endswith(("W","S"))) else 1
+    m = _re.findall(r"\d+(?:\.\d+)?", x)
+    if not m: return float(x)
+    v = [float(a) for a in m[:3]]
+    d = v[0] if len(v) == 1 else (v[0]+v[1]/60 if len(v) == 2 else v[0]+v[1]/60+v[2]/3600)
+    return neg*d
+def parse_latlon(s):
+    parts = [p for p in _re.split(r"[,，]", str(s)) if p.strip()]
+    return _dms_one(parts[0]), _dms_one(parts[1])
+def parse_bearing(x):
+    if isinstance(x,(int,float)): return float(x)%360
+    s=str(x).strip(); up=s.upper().replace(" ","")
+    if _re.fullmatch(r"-?\d+(\.\d+)?", s): return float(s)%360
+    if up in _DIRS: return float(_DIRS[up])
+    m=_re.match(r"([东南西北])(?:偏)?([东南西北])?([0-9.]+)?", s)
+    if m:
+        base={"北":0,"东":90,"南":180,"西":270}[m.group(1)]
+        deg=float(m.group(3) or 0); toward=m.group(2)
+        table={("北","东"):deg,("北","西"):-deg,("东","南"):deg,("东","北"):-deg,
+               ("南","西"):deg,("南","东"):-deg,("西","北"):deg,("西","南"):-deg}
+        return (base + table.get((m.group(1), toward), 0.0)) % 360
+    raise SystemExit("cannot parse bearing: "+str(x))
+def shape_enu2(shape, size, n):
+    if shape in ("hexagon","pentagon"):
+        k = 6 if shape=="hexagon" else 5
+        R = size/(2*math.sin(math.pi/k))
+        return [(R*math.cos(math.pi/2+i*2*math.pi/k), R*math.sin(math.pi/2+i*2*math.pi/k)) for i in range(k)]
+    return shape_enu(shape, size, n)
+def _pt(id_, lat, lon, alt, h=4.0, v=2.0, delay=0.0, turn="cooperation"):
+    return {"id":id_,"type":"normal","lat":float(lat),"lon":float(lon),"height":float(alt),"horSpeed":float(h),"verSpeed":float(v),
+            "commands":[],"require":{"kind":"copter","delay":float(delay),"turn":TURN_ALIAS.get(turn,turn),"climb":"cooperation","stopYaw":None,"flightYaw":None}}
+def make_spec(cfg):
+    lat0, lon0 = float(cfg["lat"]), float(cfg["lon"])
+    en = shape_enu2(cfg["shape"], float(cfg["size"]), int(cfg["n"]))
+    if cfg.get("heading") is not None:
+        i, j = [int(x)-1 for x in str(cfg.get("heading_edge","1-2")).split("-")]
+        b0 = math.degrees(math.atan2(en[j][0]-en[i][0], en[j][1]-en[i][1])) % 360
+        dr = math.radians(b0 - float(cfg["heading"])); c, s = math.cos(dr), math.sin(dr)
+        en = [(e*c - nn*s, e*s + nn*c) for e, nn in en]
+    alts = cfg.get("alts")
+    if isinstance(alts, str): alts = [float(x) for x in alts.split(",")]
+    wps = []
+    for k, (e, nn) in enumerate(en):
+        lat, lon = to_latlon(lat0, lon0, e, nn)
+        w = {"lat":lat,"lon":lon,"alt":float(cfg["alt"]),"hspeed":float(cfg["hspeed"]),"vspeed":float(cfg["vspeed"])}
+        if alts and k < len(alts): w["alt"] = float(alts[k])
+        if cfg.get("delay") is not None: w["delay"] = float(cfg["delay"])
+        if cfg.get("turn"): w["turn"] = TURN_ALIAS.get(cfg["turn"], cfg["turn"])
+        wps.append(w)
+    hlat, hlon = cfg.get("h_lat"), cfg.get("h_lon")
+    if cfg.get("h_dms"): hlat, hlon = parse_latlon(cfg["h_dms"])
+    if (hlat is None or hlon is None) and cfg.get("h_rel"):
+        i, dr, dist = str(cfg["h_rel"]).split(","); i=int(i)-1; b=parse_bearing(dr); dist=float(dist)
+        wp=wps[i]
+        hlat, hlon = to_latlon(wp["lat"], wp["lon"], math.sin(math.radians(b))*dist, math.cos(math.radians(b))*dist)
+    if hlat is None or hlon is None:
+        hlat, hlon = to_latlon(lat0, lon0, 0.0, min(nn for _, nn in en) - float(cfg.get("h_below", 60)))
+    return {"takeoff":{"lat":hlat,"lon":hlon,"height":float(cfg.get("h_height",50)),"horSpeed":float(cfg.get("h_hspeed",5)),"verSpeed":float(cfg.get("h_vspeed",2))},
+            "waypoints":wps,"closed":bool(cfg.get("closed")),"takeOffHeight":float(cfg.get("takeoff_height",10.0))}
+def build(spec, out_path):
+    H = spec["takeoff"]; used=set()
+    def nid():
+        while True:
+            v=random.randint(10000000,99999999)
+            if v not in used: used.add(v); return v
+    pts=[_pt(nid(), H["lat"], H["lon"], H.get("height",50), H.get("horSpeed",5), H.get("verSpeed",2), H.get("delay",0.0), H.get("turn","cooperation"))]
+    for w in spec["waypoints"]:
+        pts.append(_pt(nid(), w["lat"], w["lon"], w.get("alt",30), w.get("hspeed",4), w.get("vspeed",2), w.get("delay",0.0), w.get("turn","cooperation")))
+    obj={"cTakeOffHeight":float(spec.get("takeOffHeight",10.0)),"missionItems":[],
+         "routeDesign":{"version":1,"missionSequence":[],"points":pts,"takeoff":None,"landing":None,"geometry":{},
+                        "closed":bool(spec.get("closed",False)),"enter":int(spec.get("enter",1)),"end":int(spec.get("end",0)),
+                        "over":spec.get("over","rtl"),"loop":spec.get("loop",[0,1,1,"all"])}}
+    rebuild(obj); encrypt_ld(obj,out_path); return obj
 
 if __name__ == "__main__":
     sys.exit(main())
