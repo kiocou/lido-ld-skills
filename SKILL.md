@@ -9,6 +9,8 @@ metadata:
 
 # ld-route-offline — 离线 .ld 路线生成器
 
+**规范文档（模型分级/防失效计划/使用说明）：**[USAGE_GUIDELINES.md](USAGE_GUIDELINES.md)
+
 **必读：**先看[智能体使用规范](references/agent-guidelines.md)。按确认输入、同源预览、离线核验和凌动实导分层交付，缺关键参数时不要猜。
 
 ## 先判断是哪类文件任务

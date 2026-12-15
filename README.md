@@ -1,3 +1,5 @@
+> 规范文档（模型分级 · 防失效计划 · 使用说明）：[USAGE_GUIDELINES.md](USAGE_GUIDELINES.md)
+
 # lido-ld-skills
 
 纯离线生成 / 编辑 **凌动地面站 (LingDong Ground Station) `.ld`** 航线文件，限离线课堂。本地读回不代表凌动实导；见[兼容性与验收](references/compatibility-evidence.md)。
