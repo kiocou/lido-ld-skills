@@ -28,11 +28,24 @@ def route_order(point_count, closed, loop):
 
 
 def check_observed_import_loss(closed, waypoints):
-    """和为兼容旧结构而设的检查入口（现保留作向后兼容）。
+    """Refuse only the proven lossy closed-route combination, not all exports.
 
-    生成器现在会为定点转弯/正数停留在任务序列中写入对应记录：
-    - 每次访问：3x DO_CHANGE_SPEED(178) + NAV_WAYPOINT(16) + CONDITION_YAW(115,param1=65) + NAV_DELAY(93,param1=秒)
-    - 闭合路线按 route_order 重复访问①并带上同样的停留记录（与原版 26 条样本结构一致）。
-    因此定点转弯 + 停留 的闭合路线不再按“降级丢失”拒绝；该函数不再抛错。
+    No restriction is applied to previews. The sample only proves the
+    combination of a closed route, fixed-point turn and a positive hold is
+    lossy in this build. This is not a statement about other combinations.
     """
-    return None
+    if closed is not True:
+        return
+    offending = []
+    for number, point in enumerate(waypoints, 1):
+        params = point.get("require", point)
+        if not isinstance(params, dict):
+            continue
+        if params.get("turn") in ("loiterCooperation", "定点转弯") and float(params.get("delay", 0)) > 0:
+            offending.append(str(number))
+    if offending:
+        names = "、".join(offending)
+        raise ValueError(
+            f"未导出 .ld：航点 {names} 的定点转弯和停留时间"
+            "在闭合路线降级导入时已证实会丢失。可以继续做预览；已有文件不改。"
+        )

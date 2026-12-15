@@ -15,7 +15,7 @@ def pure_rebuild():
     # Only evaluate the ordinary geometry and data-assembly definitions.
     p=ROOT/"scripts"/"ld_route.py"
     source=ast.parse(p.read_text(encoding="utf-8"))
-    names={"_ecef","enu","_nav","_spd","_hold_item","_turn_marker","rebuild"}
+    names={"_ecef","enu","_nav","_spd","rebuild"}
     definitions=[n for n in source.body if isinstance(n,ast.FunctionDef) and n.name in names]
     scope={"math":math,"copy":copy,"NO_REPEAT":NO_REPEAT,"route_order":route_order,
            "_A":6378137.0,"_E2":(1/(298.257223563))*(2-1/(298.257223563)),
@@ -58,8 +58,8 @@ class NativeClosureGeometryTests(unittest.TestCase):
     def test_closing_leg_reuses_first_waypoint_speed_and_height(self):
         result=pure_rebuild()(example())
         queue=result["missionItems"]
-        self.assertEqual(queue[1:7],queue[-7:-1])
-        self.assertEqual([q for q in queue if q["mavCmd"]==16][-1]["z"],90)
+        self.assertEqual(queue[1:5],queue[-5:-1])
+        self.assertEqual(queue[-2]["z"],90)
 
     def test_geometric_origin_is_first_waypoint_and_H_remains_separate(self):
         data=pure_rebuild()(example())
