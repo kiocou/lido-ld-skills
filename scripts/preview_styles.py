@@ -98,7 +98,7 @@ def draw_compass(d, cx, cy, r, compass, color, sub=None, font=None, bg2=None):
         x = cx + math.sin(a)*r; y = cy - math.cos(a)*r
         x2 = cx + math.sin(a)*(r-6); y2 = cy - math.cos(a)*(r-6)
         d.line([(x,y),(x2,y2)], fill=color, width=2)
-    for lab, b in (("N",0),("E",90),("S",180),("W",270)):
+    for lab, b in (("北",0),("东",90),("南",180),("西",270)):
         a = math.radians(b - compass)
         x = cx + math.sin(a)*(r*0.66); y = cy - math.cos(a)*(r*0.66)
         if font:
@@ -119,24 +119,26 @@ def draw_scale(d, x, y, k, color, font=None):
     px = max(40, min(px, 180))
     d.line([(x,y),(x+px,y)], fill=color, width=3)
     d.line([(x,y-5),(x,y+5)], fill=color, width=2); d.line([(x+px,y-5),(x+px,y+5)], fill=color, width=2)
-    lab = ("%.0f m" % (px/k)) if px/k < 1000 else ("%.1f km" % (px/k/1000))
+    lab = ("%.0f 米" % (px/k)) if px/k < 1000 else ("%.1f 千米" % (px/k/1000))
     if font: d.text((x, y+8), lab, fill=color, font=font)
 
 def stats_lines(spec):
     wp = spec["waypoints"]; h = spec["takeoff"]
-    a = sorted({w.get("alt",30) for w in wp})
-    return ["Waypoints: %d%s" % (len(wp), "  (closed)" if spec.get("closed") else ""),
-            "Alt: " + ", ".join("%g" % x for x in a),
-            "H: %.6f, %.6f" % (h["lat"], h["lon"]),
-            "H alt %g  v %g/%g" % (h.get("height",50), h.get("horSpeed",5), h.get("verSpeed",2))]
+    alts = sorted({w.get("alt",30) for w in wp})
+    return ["航点数: %d%s" % (len(wp), "（闭合）" if spec.get("closed") else ""),
+            "高度: " + ", ".join("%g 米" % x for x in alts),
+            "起飞点: 纬度 %.6f 经度 %.6f" % (h["lat"], h["lon"]),
+            "起飞点高度 %g / 水平 %g / 垂直 %g" % (h.get("height",50), h.get("horSpeed",5), h.get("verSpeed",2))]
+
 # ===================== 风格 =====================
 def _save(im, out): im.convert("RGB").save(out)
 def _title(d, text, xy, font, fill):
     if text: d.text(xy, text, font=font, fill=fill)
 def _ratio(k):
-    return "1 px = %.2f m" % (1.0/k)
+    return "比例: 1 像素 = %.2f 米" % (1.0/k)
 
-def _sub(cdeg, clabel): return "REF %s %.0f°" % (clabel, cdeg)
+CN={"N":"正北","NE":"东北","E":"正东","SE":"东南","S":"正南","SW":"西南","SWE":"西南","W":"正西","NW":"西北"}
+def _sub(cdeg, clabel): return "基准 %s %.0f°" % (CN.get(clabel, clabel), cdeg)
 
 def _wind_arrow(d, cx, cy, r, cdeg, wind, color, font):
     if wind is None: return
@@ -145,7 +147,7 @@ def _wind_arrow(d, cx, cy, r, cdeg, wind, color, font):
     ex = cx + math.sin(a)*r*0.78; ey = cy - math.cos(a)*r*0.78
     d.line([(cx,cy),(ex,ey)], fill=color, width=2)
     d.ellipse([ex-3,ey-3,ex+3,ey+3], fill=color)
-    if font: d.text((ex+5,ey-5), "W", fill=color, font=font)
+    if font: d.text((ex+5,ey-5), "风", fill=color, font=font)
 
 def _wrap_glow(base, fn, blur):
     ov = Image.new("RGBA", base.size, (0,0,0,0))
@@ -166,7 +168,7 @@ def style_paper(spec, out, cdeg, clabel, wind, title):
     _wind_arrow(d, 800, 95, 38, cdeg, wind, (17,24,39,255), F(11))
     draw_scale(d, 80, 855, geo.k, (17,24,39,255), F(13))
     d.text((200, 855), _ratio(geo.k), fill=(17,24,39,255), font=F(13))
-    d.text((80, 26), title or "ROUTE", fill=(17,24,39,255), font=F(26))
+    d.text((80, 26), title or "航线", fill=(17,24,39,255), font=F(26))
     for i, s in enumerate(stats_lines(spec)): d.text((80, 62+i*18), s, fill=(75,85,99,255), font=F(13))
     _save(im, out)
 
@@ -187,7 +189,7 @@ def style_blueprint(spec, out, cdeg, clabel, wind, title):
     _wind_arrow(d, 795, 95, 40, cdeg, wind, (200,235,255,255), F(11))
     draw_scale(d, 90, 850, geo.k, (200,235,255,255), F(13))
     d.text((230, 850), _ratio(geo.k), fill=(200,235,255,255), font=F(13))
-    d.text((90, 22), (title or "ROUTE") + "  //  BLUEPRINT", fill=(200,235,255,255), font=F(24))
+    d.text((90, 22), (title or "ROUTE") + "  //  蓝图", fill=(200,235,255,255), font=F(24))
     for i, s in enumerate(stats_lines(spec)): d.text((90, 62+i*18), s, fill=(170,215,255,255), font=F(13))
     _save(im, out)
 
@@ -279,7 +281,7 @@ def style_radar(spec, out, cdeg, clabel, wind, title):
     _wind_arrow(d, 795, 95, 38, cdeg, wind, (255,255,120,255), F(11))
     draw_scale(d, 90, 850, geo.k, (140,255,180,255), F(13))
     d.text((230, 850), _ratio(geo.k), fill=(140,255,180,255), font=F(13))
-    d.text((90, 22), (title or "ROUTE") + "  ◉ RADAR", fill=(140,255,180,255), font=F(24))
+    d.text((90, 22), (title or "ROUTE") + "  雷达", fill=(140,255,180,255), font=F(24))
     for i, s in enumerate(stats_lines(spec)): d.text((90, 60+i*18), s, fill=(90,190,130,255), font=F(13))
     _save(im, out)
 
@@ -343,7 +345,7 @@ def style_aero(spec, out, cdeg, clabel, wind, title):
     _wind_arrow(d, 780, 110, 46, cdeg, wind, (196,60,120,255), F(11))
     draw_scale(d, 85, 840, geo.k, (25,25,30,255), F(13))
     d.text((230, 840), _ratio(geo.k), fill=(25,25,30,255), font=F(13))
-    d.text((85, 22), (title or "ROUTE") + "  SECTIONAL", fill=(25,25,30,255), font=F(24))
+    d.text((85, 22), (title or "ROUTE") + "  航图", fill=(25,25,30,255), font=F(24))
     for i, s in enumerate(stats_lines(spec)): d.text((85, 60+i*18), s, fill=(60,55,45,255), font=F(13))
     _save(im, out)
 

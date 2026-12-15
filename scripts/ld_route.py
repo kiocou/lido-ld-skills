@@ -133,10 +133,10 @@ def main():
     for k in ("--lat","--lon","--size","--n","--alt","--hspeed","--vspeed","--h-below","--h-lat","--h-lon","--h-height","--h-hspeed","--h-vspeed","--takeoff-height"):
         p.add_argument(k, type=int if k == "--n" else float)
     p.add_argument("--closed", choices=["true","false"]); p.add_argument("--spec", required=True); p.add_argument("--preview", required=True)
-    p.add_argument("--style", default="paper"); p.add_argument("--compass", default="N"); p.add_argument("--wind"); p.add_argument("--title")
+    p.add_argument("--style", default="blueprint"); p.add_argument("--compass", default="N"); p.add_argument("--wind"); p.add_argument("--title")
     p.add_argument("--heading", type=float); p.add_argument("--heading-edge", default="1-2"); p.add_argument("--h-rel"); p.add_argument("--h-dms"); p.add_argument("--delay", type=float); p.add_argument("--turn"); p.add_argument("--alts")
     m = sp.add_parser("make"); m.add_argument("spec"); m.add_argument("out"); m.add_argument("--preview")
-    m.add_argument("--style", default="paper"); m.add_argument("--compass", default="N"); m.add_argument("--wind"); m.add_argument("--title")
+    m.add_argument("--style", default="blueprint"); m.add_argument("--compass", default="N"); m.add_argument("--wind"); m.add_argument("--title")
     e = sp.add_parser("encode"); e.add_argument("json"); e.add_argument("out")
     d = sp.add_parser("decode"); d.add_argument("ld"); d.add_argument("--out")
     v = sp.add_parser("verify"); v.add_argument("ld")
@@ -171,7 +171,7 @@ def main():
             if k not in cfg: cfg[k] = {"shape":"heart","lat":28.5239,"lon":115.27,"size":12,"n":32,"alt":30,"hspeed":4,"vspeed":2}[k]
         spec = make_spec(cfg)
         for k in ("shape","size","n","closed"): spec.setdefault(k, cfg.get(k))
-        spec["title"] = cfg["shape"]
+        spec["title"] = {"heart":"爱心航线","circle":"圆形航线","square":"方形航线","triangle":"三角航线","star":"星形航线","line":"直线航线","hexagon":"六边形航线","pentagon":"五边形航线","pent5":"五边形航线"}.get(cfg["shape"], cfg["shape"])
         Path(a.spec).write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding="utf-8")
         render_png(spec, a.preview, a.style, a.compass, a.wind, a.title); print(json.dumps(summary(build_from_spec(spec)), ensure_ascii=False)); print("preview:", a.preview, "spec:", a.spec)
         return 0
@@ -267,12 +267,27 @@ def _pt(id_, lat, lon, alt, h=4.0, v=2.0, delay=0.0, turn="cooperation"):
             "commands":[],"require":{"kind":"copter","delay":float(delay),"turn":TURN_ALIAS.get(turn,turn),"climb":"cooperation","stopYaw":None,"flightYaw":None}}
 def make_spec(cfg):
     lat0, lon0 = float(cfg["lat"]), float(cfg["lon"])
-    en = shape_enu2(cfg["shape"], float(cfg["size"]), int(cfg["n"]))
+    if cfg.get("enu"):
+        en = [(float(p[0]), float(p[1])) for p in cfg["enu"]]
+    else:
+        en = shape_enu2(cfg["shape"], float(cfg["size"]), int(cfg["n"]))
+    hlat, hlon = cfg.get("h_lat"), cfg.get("h_lon")
+    if cfg.get("h_dms"): hlat, hlon = parse_latlon(cfg["h_dms"])
+    if cfg.get("via"):
+        if hlat is None or hlon is None: raise SystemExit("via 需要 H 坐标（--h-lat/--h-lon 或 --h-dms）")
+        e0 = n0 = 0.0
+        for leg in str(cfg["via"]).split(";"):
+            if not leg.strip(): continue
+            dr, ds = leg.split(","); bb = parse_bearing(dr); ds = float(ds)
+            e0 += math.sin(math.radians(bb)) * ds; n0 += math.cos(math.radians(bb)) * ds
+        vlat, vlon = to_latlon(hlat, hlon, e0, n0)
     if cfg.get("heading") is not None:
         i, j = [int(x)-1 for x in str(cfg.get("heading_edge","1-2")).split("-")]
         b0 = math.degrees(math.atan2(en[j][0]-en[i][0], en[j][1]-en[i][1])) % 360
         dr = math.radians(b0 - float(cfg["heading"])); c, s = math.cos(dr), math.sin(dr)
         en = [(e*c - nn*s, e*s + nn*c) for e, nn in en]
+    if cfg.get("via"):
+        lat0, lon0 = to_latlon(vlat, vlon, -en[0][0], -en[0][1])
     alts = cfg.get("alts")
     if isinstance(alts, str): alts = [float(x) for x in alts.split(",")]
     wps = []
