@@ -10,6 +10,35 @@ try:
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 except Exception:
     Image = None
+SS = 2   # 超采样倍数（抗锯齿）
+_RDD = ImageDraw.Draw
+def _new(mode, size, color=None):
+    return Image.new(mode, (int(size[0]*SS), int(size[1]*SS)), color)
+def _vgrad(im, stops):
+    W, H = im.size; rows = bytearray()
+    for y in range(H):
+        t = y/(H-1)*(len(stops)-1); i = min(int(t), len(stops)-2); u = t-i
+        c = [int(stops[i][k]*(1-u)+stops[i+1][k]*u) for k in range(3)]
+        rows += bytes((c[0], c[1], c[2], 255))*W
+    im.frombytes(bytes(rows))
+class _PD:
+    def __init__(self, im): self.d = _RDD(im); self.k = SS
+    def _p(self, p): return (p[0]*self.k, p[1]*self.k)
+    def _pts(self, pts): return [(x*self.k, y*self.k) for x, y in pts]
+    def _w(self, kw):
+        kw = dict(kw)
+        if kw.get("width"): kw["width"] = max(1, int(round(kw["width"]*self.k)))
+        return kw
+    def line(self, pts, fill=None, width=1, joint=None):
+        return self.d.line(self._pts(pts), fill=fill, width=max(1,int(round(width*self.k))), joint=joint)
+    def ellipse(self, box, **kw): return self.d.ellipse([box[0]*self.k, box[1]*self.k, box[2]*self.k, box[3]*self.k], **self._w(kw))
+    def rectangle(self, box, **kw): return self.d.rectangle([box[0]*self.k, box[1]*self.k, box[2]*self.k, box[3]*self.k], **self._w(kw))
+    def rounded_rectangle(self, box, radius=0, **kw): return self.d.rounded_rectangle([box[0]*self.k, box[1]*self.k, box[2]*self.k, box[3]*self.k], radius=radius*self.k, **self._w(kw))
+    def pieslice(self, box, start=0, end=180, **kw): return self.d.pieslice([box[0]*self.k, box[1]*self.k, box[2]*self.k, box[3]*self.k], start, end, **self._w(kw))
+    def point(self, xy, fill=None): return self.d.point(self._p(xy), fill=fill)
+    def text(self, xy, txt, fill=None, font=None, **kw): return self.d.text(self._p(xy), txt, fill=fill, font=font, **kw)
+    def textbbox(self, xy, txt, font=None, **kw):
+        b = self.d.textbbox(self._p(xy), txt, font=font, **kw); return [v/self.k for v in b]
 
 _A = 6378137.0; _F = 1/298.257223563; _E2 = _F * (2 - _F)
 def _ecef(lat, lon):
@@ -36,7 +65,7 @@ _FONTS = [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\arial.ttf", r"C:\Wind
           "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/PingFang.ttc"]
 def F(size, bold=False):
     for p in _FONTS:
-        try: return ImageFont.truetype(p, size)
+        try: return ImageFont.truetype(p, int(size*SS))
         except Exception: pass
     return ImageFont.load_default()
 
@@ -68,10 +97,10 @@ class Geo:
 def draw_path(d, pts, color, width=3, closed=True, glow=None, bg=None):
     seq = list(pts) + ([pts[0]] if closed and pts else [])
     if glow and bg is not None:
-        ov = Image.new("RGBA", bg.size, (0,0,0,0)); dd = ImageDraw.Draw(ov)
+        ov = _new("RGBA", bg.size, (0,0,0,0)); dd = _PD(ov)
         dd.line(seq, fill=glow, width=width*4, joint="curve")
         ov = ov.filter(ImageFilter.GaussianBlur(max(2, width*2)))
-        bg.alpha_composite(ov); d = ImageDraw.Draw(bg)
+        bg.alpha_composite(ov); d = _PD(bg)
     if seq: d.line(seq, fill=color, width=width, joint="curve")
     return d
 
@@ -131,7 +160,8 @@ def stats_lines(spec):
             "起飞点高度 %g / 水平 %g / 垂直 %g" % (h.get("height",50), h.get("horSpeed",5), h.get("verSpeed",2))]
 
 # ===================== 风格 =====================
-def _save(im, out): im.convert("RGB").save(out)
+def _save(im, out):
+    im.convert("RGB").resize((im.width//SS, im.height//SS), Image.LANCZOS).save(out)
 def _title(d, text, xy, font, fill):
     if text: d.text(xy, text, font=font, fill=fill)
 def _ratio(k):
@@ -150,14 +180,14 @@ def _wind_arrow(d, cx, cy, r, cdeg, wind, color, font):
     if font: d.text((ex+5,ey-5), "风", fill=color, font=font)
 
 def _wrap_glow(base, fn, blur):
-    ov = Image.new("RGBA", base.size, (0,0,0,0))
-    fn(ImageDraw.Draw(ov))
-    base.alpha_composite(ov.filter(ImageFilter.GaussianBlur(blur)))
+    ov = _new("RGBA", base.size, (0,0,0,0))
+    fn(_PD(ov))
+    base.alpha_composite(ov.filter(ImageFilter.GaussianBlur(max(1.0, blur*SS))))
 
 # 1 paper
 def style_paper(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (80,140,820,760))
-    im=Image.new("RGBA",(W,H),(250,250,246,255)); d=ImageDraw.Draw(im)
+    im=_new("RGBA",(W,H),(250,250,246,255)); d=_PD(im)
     for x in range(0,W,40): d.line([(x,0),(x,H)], fill=(233,233,226,255))
     for y in range(0,H,40): d.line([(0,y),(W,y)], fill=(233,233,226,255))
     seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
@@ -175,14 +205,14 @@ def style_paper(spec, out, cdeg, clabel, wind, title):
 # 2 blueprint
 def style_blueprint(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (90,150,810,750))
-    im=Image.new("RGBA",(W,H),(11,61,145,255)); d=ImageDraw.Draw(im)
+    im=_new("RGBA",(W,H),(11,61,145,255)); d=_PD(im)
     for x in range(0,W,36): d.line([(x,0),(x,H)], fill=(30,91,184,255))
     for y in range(0,H,36): d.line([(0,y),(W,y)], fill=(30,91,184,255))
     for x in range(0,W,180): d.line([(x,0),(x,H)], fill=(60,130,230,255), width=1)
     for y in range(0,H,180): d.line([(0,y),(W,y)], fill=(60,130,230,255), width=1)
     seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
     _wrap_glow(im, lambda dd: dd.line(seq, fill=(120,240,255,150), width=10, joint="curve"), 6)
-    d=ImageDraw.Draw(im); d.line(seq, fill=(225,250,255,255), width=3, joint="curve")
+    d=_PD(im); d.line(seq, fill=(225,250,255,255), width=3, joint="curve")
     draw_pts(d, geo, (120,240,255,255), r=3, num_color=(200,240,255,255), font=F(12), skip=2)
     draw_H(d, geo, (255,255,255,255), font=F(14))
     draw_compass(d, 795, 95, 40, cdeg, (200,235,255,255), _sub(cdeg,clabel), F(12))
@@ -196,15 +226,15 @@ def style_blueprint(spec, out, cdeg, clabel, wind, title):
 # 3 neon
 def style_neon(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (90,150,810,750))
-    im=Image.new("RGBA",(W,H),(6,10,20,255)); d=ImageDraw.Draw(im)
+    im=_new("RGBA",(W,H),(6,10,20,255)); d=_PD(im)
     for i in range(30):
         x=random.randint(0,W); y=random.randint(0,H); d.point((x,y), fill=(120,160,255,120))
     seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
     _wrap_glow(im, lambda dd: dd.line(seq, fill=(255,60,200,180), width=9, joint="curve"), 8)
-    d=ImageDraw.Draw(im); d.line(seq, fill=(255,120,230,255), width=3, joint="curve")
+    d=_PD(im); d.line(seq, fill=(255,120,230,255), width=3, joint="curve")
     for p in [geo.pt(i) for i in range(len(geo.rot))]:
         _wrap_glow(im, lambda dd, p=p: dd.ellipse([p[0]-6,p[1]-6,p[0]+6,p[1]+6], fill=(0,255,230,220)), 4)
-    d=ImageDraw.Draw(im); draw_pts(d, geo, (0,255,230,255), r=2, num_color=(140,255,250,255), font=F(11), skip=2)
+    d=_PD(im); draw_pts(d, geo, (0,255,230,255), r=2, num_color=(140,255,250,255), font=F(11), skip=2)
     draw_H(d, geo, (255,230,80,255), font=F(14))
     draw_compass(d, 795, 95, 40, cdeg, (0,255,230,255), _sub(cdeg,clabel), F(12))
     _wind_arrow(d, 795, 95, 40, cdeg, wind, (255,230,80,255), F(11))
@@ -218,15 +248,8 @@ def style_neon(spec, out, cdeg, clabel, wind, title):
 def style_sunset(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (85,150,815,745))
     top=(255,158,109); mid=(255,92,138); bot=(107,63,160)
-    im=Image.new("RGBA",(W,H)); px=im.load()
-    for y in range(H):
-        t=y/(H-1)
-        if t<0.5:
-            u=t*2; c=tuple(int(top[i]*(1-u)+mid[i]*u) for i in range(3))
-        else:
-            u=(t-0.5)*2; c=tuple(int(mid[i]*(1-u)+bot[i]*u) for i in range(3))
-        for x in range(W): px[x,y]=(c[0],c[1],c[2],255)
-    d=ImageDraw.Draw(im)
+    im=_new("RGBA",(W,H)); _vgrad(im, (top, mid, bot))
+    d=_PD(im)
     seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
     d.line([(x+2,y+2) for x,y in seq], fill=(60,20,60,120), width=5, joint="curve")
     d.line(seq, fill=(255,255,255,255), width=4, joint="curve")
@@ -243,7 +266,7 @@ def style_sunset(spec, out, cdeg, clabel, wind, title):
 # 5 topo
 def style_topo(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (90,150,810,750))
-    im=Image.new("RGBA",(W,H),(243,234,215,255)); d=ImageDraw.Draw(im)
+    im=_new("RGBA",(W,H),(243,234,215,255)); d=_PD(im)
     for i in range(1, 15):
         rr = i*45
         pts=[]
@@ -267,14 +290,14 @@ def style_topo(spec, out, cdeg, clabel, wind, title):
 # 6 radar
 def style_radar(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (120,140,780,740))
-    im=Image.new("RGBA",(W,H),(4,22,13,255)); d=ImageDraw.Draw(im)
+    im=_new("RGBA",(W,H),(4,22,13,255)); d=_PD(im)
     cx,cy=geo.H()
     for r in range(60, 460, 50): d.ellipse([cx-r,cy-r,cx+r,cy+r], outline=(20,90,60,255))
     d.line([(cx-460,cy),(cx+460,cy)], fill=(16,70,45,255)); d.line([(cx,cy-460),(cx,cy+460)], fill=(16,70,45,255))
     d.pieslice([cx-450,cy-450,cx+450,cy+450], start=0, end=50, fill=(20,110,70,255))
     seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
     _wrap_glow(im, lambda dd: dd.line(seq, fill=(60,255,130,160), width=8, joint="curve"), 6)
-    d=ImageDraw.Draw(im); d.line(seq, fill=(120,255,170,255), width=2, joint="curve")
+    d=_PD(im); d.line(seq, fill=(120,255,170,255), width=2, joint="curve")
     draw_pts(d, geo, (160,255,190,255), r=3, num_color=(120,220,150,255), font=F(11), skip=2)
     draw_H(d, geo, (255,255,120,255), font=F(14))
     draw_compass(d, 795, 95, 38, cdeg, (140,255,180,255), _sub(cdeg,clabel), F(12))
@@ -288,7 +311,7 @@ def style_radar(spec, out, cdeg, clabel, wind, title):
 # 7 chalk
 def style_chalk(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (90,150,810,750))
-    im=Image.new("RGBA",(W,H),(38,50,48,255)); d=ImageDraw.Draw(im)
+    im=_new("RGBA",(W,H),(38,50,48,255)); d=_PD(im)
     random.seed(7)
     for _ in range(2600):
         x=random.randint(0,W-1); y=random.randint(0,H-1); d.point((x,y), fill=(70,85,82,255))
@@ -308,13 +331,10 @@ def style_chalk(spec, out, cdeg, clabel, wind, title):
 # 8 glass
 def style_glass(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (85,140,815,720))
-    im=Image.new("RGBA",(W,H)); px=im.load()
-    for y in range(H):
-        t=y/(H-1); c=tuple(int(233*(1-t)+186*t) for _ in range(1)) + tuple(int(213*(1-t)+230*t) for _ in range(1)) + tuple(int(255*(1-t)+253*t) for _ in range(1))
-        for x in range(W): px[x,y]=(c[0],c[1],c[2],255)
-    ov=Image.new("RGBA",(W,H),(0,0,0,0)); oo=ImageDraw.Draw(ov)
+    im=_new("RGBA",(W,H)); _vgrad(im, ((233,213,255),(186,230,253)))
+    ov=_new("RGBA",(W,H),(0,0,0,0)); oo=_PD(ov)
     oo.ellipse([-120,520,420,1000], fill=(129,140,248,120)); oo.ellipse([580,-80,1050,360], fill=(56,189,248,110)); oo.ellipse([600,560,1050,980], fill=(244,114,182,90))
-    im.alpha_composite(ov.filter(ImageFilter.GaussianBlur(70))); d=ImageDraw.Draw(im)
+    im.alpha_composite(ov.filter(ImageFilter.GaussianBlur(70*SS))); d=_PD(im)
     d.rounded_rectangle([60,70,840,830], radius=28, fill=(255,255,255,160), outline=(255,255,255,220), width=2)
     seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
     d.line(seq, fill=(79,70,229,255), width=4, joint="curve")
@@ -331,7 +351,7 @@ def style_glass(spec, out, cdeg, clabel, wind, title):
 # 9 aero
 def style_aero(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (85,150,810,730))
-    im=Image.new("RGBA",(W,H),(244,239,225,255)); d=ImageDraw.Draw(im)
+    im=_new("RGBA",(W,H),(244,239,225,255)); d=_PD(im)
     for x in range(0,W,50): d.line([(x,0),(x,H)], fill=(225,219,200,255))
     for y in range(0,H,50): d.line([(0,y),(W,y)], fill=(225,219,200,255))
     for r in (95,190,290): d.ellipse([450-r,430-r,450+r,430+r], outline=(196,60,120,255), width=1)
@@ -352,7 +372,7 @@ def style_aero(spec, out, cdeg, clabel, wind, title):
 # 10 poster
 def style_poster(spec, out, cdeg, clabel, wind, title):
     W=H=900; geo=Geo(spec, cdeg, (70,170,830,730))
-    im=Image.new("RGBA",(W,H),(255,221,0,255)); d=ImageDraw.Draw(im)
+    im=_new("RGBA",(W,H),(255,221,0,255)); d=_PD(im)
     d.rectangle([0,0,24,H], fill=(17,17,17,255)); d.rectangle([0,0,W,24], fill=(17,17,17,255))
     seq=[geo.pt(i) for i in range(len(geo.rot))]+([geo.pt(0)] if spec.get("closed") and geo.rot else [])
     d.line(seq, fill=(17,17,17,255), width=8, joint="curve")
