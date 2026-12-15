@@ -8,16 +8,18 @@ import unittest
 
 ROOT=Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT/"scripts"))
-from route_sequence import NO_REPEAT, route_order
+from route_sequence import NO_REPEAT, route_order, validate_enter_end_over, validate_loop
 
 
 def pure_rebuild():
     # Only evaluate the ordinary geometry and data-assembly definitions.
     p=ROOT/"scripts"/"ld_route.py"
     source=ast.parse(p.read_text(encoding="utf-8"))
-    names={"_ecef","enu","_nav","_spd","_hold93","_turn178","rebuild"}
+    names={"_ecef","enu","_nav","_climb_stop","_spd","_hold93","_turn178","_yaw115",
+           "_jump177","_zero16","_land21","_delay112","_loiter19","_emit_wp","rebuild"}
     definitions=[n for n in source.body if isinstance(n,ast.FunctionDef) and n.name in names]
     scope={"math":math,"copy":copy,"NO_REPEAT":NO_REPEAT,"route_order":route_order,
+           "validate_loop":validate_loop,"validate_enter_end_over":validate_enter_end_over,
            "_A":6378137.0,"_E2":(1/(298.257223563))*(2-1/(298.257223563)),
            "RTL":{"mavCmd":20,"x":0,"y":0}}
     exec(compile(ast.Module(body=definitions,type_ignores=[]),str(p),"exec"),scope)

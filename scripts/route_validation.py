@@ -109,8 +109,19 @@ def validate_spec(spec):
                            ("vspeed", "垂直速度"), ("delay", "停留时间")):
             if key in wp:
                 finite(wp[key], f"航点 {i} 的{label}")
+        for key, label in (("flightYaw", "航线朝向"), ("stopYaw", "停留朝向")):
+            if wp.get(key) is not None:
+                finite(wp[key], f"航点 {i} 的{label}")
+        if wp.get("climb") is not None and wp["climb"] not in ("cooperation", "stop", "协调爬升", "定点爬升"):
+            raise ValueError(f"航点 {i} 的爬升方式无效：{wp['climb']}")
     if "closed" in spec and not isinstance(spec["closed"], bool):
         raise ValueError("闭合状态必须为 true 或 false")
+    if "over" in spec and spec["over"] not in ("rtl", "loiter", "返航", "就地悬停", "悬停"):
+        raise ValueError(f"结束行为无效：{spec['over']}")
+    for key, label in (("enter", "起始点"), ("end", "返航点")):
+        if key in spec:
+            if type(spec[key]) is not int or not (0 <= spec[key] <= len(wps)):
+                raise ValueError(f"{label}须为 0..{len(wps)} 的整数")
 
 
 def validate_point_rows(rows):
@@ -129,3 +140,6 @@ def validate_point_rows(rows):
                 raise ValueError(f"{label}的航点条件无效")
             if "delay" in point["require"]:
                 finite(point["require"]["delay"], f"{label}的停留时间")
+            for key, name in (("flightYaw", "航线朝向"), ("stopYaw", "停留朝向")):
+                if point["require"].get(key) is not None:
+                    finite(point["require"][key], f"{label}的{name}")
