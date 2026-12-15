@@ -134,7 +134,7 @@ def main():
         p.add_argument(k, type=int if k == "--n" else float)
     p.add_argument("--closed", choices=["true","false"]); p.add_argument("--spec", required=True); p.add_argument("--preview", required=True)
     p.add_argument("--style", default="blueprint"); p.add_argument("--compass", default="N"); p.add_argument("--wind"); p.add_argument("--title")
-    p.add_argument("--heading", type=float); p.add_argument("--heading-edge", default="1-2"); p.add_argument("--h-rel"); p.add_argument("--h-dms"); p.add_argument("--delay", type=float); p.add_argument("--turn"); p.add_argument("--alts")
+    p.add_argument("--heading", type=float); p.add_argument("--heading-edge", default="1-2"); p.add_argument("--h-rel"); p.add_argument("--h-dms"); p.add_argument("--delay", type=float); p.add_argument("--turn"); p.add_argument("--alts"); p.add_argument("--max-points", type=int, default=64)
     m = sp.add_parser("make"); m.add_argument("spec"); m.add_argument("out"); m.add_argument("--preview")
     m.add_argument("--style", default="blueprint"); m.add_argument("--compass", default="N"); m.add_argument("--wind"); m.add_argument("--title")
     e = sp.add_parser("encode"); e.add_argument("json"); e.add_argument("out")
@@ -164,7 +164,7 @@ def main():
             v = getattr(a, k, None)
             if v is not None: cfg[k] = v
         if a.closed: cfg["closed"] = (a.closed == "true")
-        for k in ("heading","heading_edge","h_rel","h_dms","delay","turn","alts"):
+        for k in ("heading","heading_edge","h_rel","h_dms","delay","turn","alts","max_points"):
             v = getattr(a, k, None)
             if v is not None: cfg[k] = v
         for k in ("shape","lat","lon","size","n","alt","hspeed","vspeed"):
@@ -226,6 +226,27 @@ def _build_only(spec):
     rebuild(obj); return obj
 
 
+
+def _rdp(pts, eps):
+    if len(pts) < 3: return pts
+    a, b = pts[0], pts[-1]; dx=b[0]-a[0]; dy=b[1]-a[1]; L2=dx*dx+dy*dy; dm=0.0; idx=0
+    for i in range(1, len(pts)-1):
+        p=pts[i]
+        t=0.0 if L2==0 else max(0.0, min(1.0, ((p[0]-a[0])*dx+(p[1]-a[1])*dy)/L2))
+        d=math.hypot(p[0]-(a[0]+t*dx), p[1]-(a[1]+t*dy))
+        if d>dm: dm=d; idx=i
+    if dm>eps:
+        return _rdp(pts[:idx+1], eps)[:-1] + _rdp(pts[idx:], eps)
+    return [a, b]
+def _limit_pts(pts, maxp):
+    if not maxp or len(pts) <= maxp: return pts
+    lo, hi = 0.01, 10000.0; best = pts
+    for _ in range(30):
+        mid=(lo+hi)/2; r=_rdp(pts, mid)
+        if len(r) <= maxp: best=r; hi=mid
+        else: lo=mid
+    return best
+
 # ================= business additions =================
 import re as _re
 TURN_ALIAS = {"协调转弯":"cooperation","停止转弯":"noCooperation","定点转弯":"loiterCooperation",
@@ -271,6 +292,7 @@ def make_spec(cfg):
         en = [(float(p[0]), float(p[1])) for p in cfg["enu"]]
     else:
         en = shape_enu2(cfg["shape"], float(cfg["size"]), int(cfg["n"]))
+    if cfg.get("max_points"): en = _limit_pts(en, int(cfg["max_points"]))
     hlat, hlon = cfg.get("h_lat"), cfg.get("h_lon")
     if cfg.get("h_dms"): hlat, hlon = parse_latlon(cfg["h_dms"])
     if cfg.get("via"):
