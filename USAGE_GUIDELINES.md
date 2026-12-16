@@ -1,236 +1,148 @@
+# lido-ld-skills 使用准则与防异常规范
 
-# ld-route-offline 使用规范（模型分级 · 防失效计划 · 使用说明）
+> 仓库：`https://github.com/kiocou/lido-ld-skills`（`main` 分支）  
+> 适用范围：凌动地面站（LingDong Ground Station）**民用课堂离线航线设计与 `.ld` 文件生成**  
+> 规范版本：`v3.0.0`（基于 47 份原版样本 0 差异对照 + 7 份实机导入回灌验证）
 
-> 仓库：https://github.com/kiocou/lido-ld-skills （main 分支）
-> 适用软件：凌动地面站（LingDong Ground Station）离线课堂路线
-> 文档版本：v2.2.0
-
-本文分两部分：**一、适用范围与计划**（小模型 / 低质模型 / 降智模型分别能做什么、必须遵守什么计划来避免导入失败、打开失败或打开卡顿）；**二、使用说明**（这个 skill 干什么、怎么用、怎样用得更好）。
+本规范旨在约束各类 AI 智能体（强模型、小模型、长对话降智模型）安全、准确地调用本技能，杜绝编造坐标、跳过确认、手拼密文、参数幻觉、覆盖旧件和死循环重试等异常行为。
 
 ---
 
-## 一、适用范围与计划
+## 一、十条硬性使用准则（任何模型不可违背）
 
-### 1.1 模型分级与适用范围
+1. **仅限离线课堂**：只做几何解算、预览图绘制和离线 `.ld` 生成/编辑；绝不连接实机飞控、不执行联网或绕过软件保护的操作、不把任何本地检查说成“实际飞行验证”。
+2. **先预览、后确认、再出 `.ld`**：新建或修改航线必须先用 `plan` 生成预览图与 `spec.json` 发给用户；**未收到用户明确确认，严禁执行 `make`**。
+3. **只用脚本，绝不手拼密文或任务项**：所有 `.ld` 必须通过 `scripts/ld_route.py`（`make` / `edit` / `encode` / `fixed-stop`）生成；严禁手工拼接 `0024` 密文、手写 `missionItems` JSON，或把其他格式改后缀冒充 `.ld`。
+4. **缺参就停，一次问全，绝不瞎猜**：缺失起飞点 H、坐标系、高度、速度、边长/角度或图文看不清时，必须停在出图之前，用一条消息列出所有待确认项；严禁用演示坐标替代 H，严禁从示意图/照片像素里“量”出经纬度。
+5. **严禁调用文档外的幽灵参数**：调用 CLI 前必须以本规范第四节的真实参数为准（例如 `hexagon`/`pentagon` 是 `--shape` 而非 `--template`，CLI 没有 `--via` 选项）。
+6. **尊重防覆盖与原子输出**：`plan` 禁止覆盖已有 `.json`/`.png`，重做或修改必须换新文件名；生成失败时保留旧文件，绝不交付半套文件或张冠李戴的旧图配新 `.ld`。
+7. **点数与点距安全保护**：`plan` 默认 `--max-points 64`；超过 64 点触发 RDP 简化时必须在预览中明示前后点数并获用户同意，严禁静默删点或生成 >100 点、间距 <1 m 的超密航线（曾引发地面站打开卡死）。
+8. **严禁伪造验收层级**：`verify` 只校验本地结构与坐标（输出中明确 `ground_station_import_tested: false`），绝不能把它汇报成“已通过凌动地面站导入验证”；只有用户或虚拟桌面实机导入且无降级弹窗才可标“已实导”。
+9. **H 与航点、闭合与循环严格隔离**：H 是 `points[0]`（不计入航点数，编号 0 不可当作航点编辑）；闭合（`closed`）指尾点连回①，不等于回 H，也不等于循环（`loop`）；不得为画闭合线擅自多插一个重复航点。
+10. **异常立即熔断，禁止死循环重试**：同一步骤报错不得盲目重复尝试；达到熔断上限立即停止，汇报真实报错与当前进度，必要时提供“基础版路线”退路。
 
-| 级别 | 典型模型/状态 | 可以用什么 | 必须避开 | 交付要求 |
+---
+
+## 二、智能体能力分级与熔断机制
+
+不同推理能力的模型必须按档位执行，以防小模型或长对话降智模型把复杂路线写坏：
+
+| 级别 | 典型特征 | 允许范围 | 禁止范围 | 熔断阈值 |
 |---|---|---|---|---|
-| **S 标准** | 上下文长、工具调用稳定、能自行计算几何/阅读源码的强模型 | 全部 CLI：plan / make / verify / edit / fixed-stop / decode / encode；templates；spec JSON 逐点参数；循环/爬升/航线与停留朝向/起始结束全套高级参数 | 点间距 <1 m 的密集图形；一次导入超大文件；超范围循环参数（次数不在 1–99 或结束点≤起始点） | 预览 + 核对单 + 用户确认 + verify + 导入结果由用户确认 |
-| **A 小模型** | 7B–32B 量级；上下文 8k–32k；工具调用偶发失败；几何/角度计算容易错 | 只用 plan 的命令行参数（不手写 spec JSON）；内置模板 heart/circle/square/triangle/star/line/pent5；全局统一高度/速度；turn = 协调转弯/停止转弯/定点转弯；delay = 0 或 1–5 的整数；点数 ≤32 | 逐点高度/逐点速度；逐点不同停留；loop 圈数；自定义 ENU 模板；超过 32 点的密集图形；批量连续生成 | 必须先出预览图 + 核对单；用户确认后才 make；同一步失败 2 次立即停下转交强模型 |
-| **B 低质/降智模型** | 跳步、幻觉坐标、算术/角度常错、上下文被污染、此前多次失败、被限流抽掉推理的模型 | 只用最简模板 square / triangle / circle / line；全局一个高度、一个水平速度、一个垂直速度；turn = 协调转弯 或 停止转弯；delay = 0；closed 按题面；点数 ≤16 | 定点/停留/循环/逐点参数；自定义形状；批量生成；修改已有 .ld | 先预览 + 核对单；用户确认后只输出「基础版」参数（无附加任务项）；失败 1 次就停 |
+| **S 标准级** | 长上下文、几何/工具调用稳定的强模型 | 全部 CLI（`plan/make/edit/verify/decode/encode/fixed-stop`）、全部 7 模板与 8 形状、`spec.json` 逐点参数、全部高级模式（循环/爬升/航线与停留朝向/起止点） | 跳过预览确认；手拼密文/任务项；超范围循环参数；点距 <1 m 超密图形 | 同一步连续失败 **2 次** → 停止并汇报根因与退路 |
+| **A 小模型** | 7B–32B、短上下文、偶发参数遗漏或算术不稳 | 仅用 `plan` CLI 参数（不手改 `spec.json`）；内置模板；全局高度/速度；`turn` 选协调/停止/定点；`delay` 为 `0` 或 `1–5` 整数；`loop` 仅不循环或 `--loop 2` 全部循环；点数 ≤32 | 逐点不同高度/速度/停留；部分循环；`flightYaw`/`stopYaw`/`enter`/`end` 组合；手写 ENU 坐标；批量生成 | 同一步失败 **2 次** → 停下改出基础版或转交 S 级 |
+| **B 低质/降智** | 出现下方“异常信号”的模型或被限流会话 | 仅用 `square/triangle/circle/line`；全局单一高度/速度；`turn` 仅协调或停止；`delay=0`；不循环；点数 ≤16 | 一切高级参数（定点停留、循环、爬升、朝向、起止点）；修改已有 `.ld`；复杂几何 | 失败 **1 次** → 立即停下，仅交付基础版路线或提示换新会话 |
 
-**怎么判断模型处于低质/降智状态**
-- 同一参数算两遍结果不同；忘记 H 与航点是两个对象；把 115 当拐弯标记；把「本地 verify 通过」说成「已导入凌动」；未确认就 make；反复重试同一个失败文件。
-- 处理顺序：换新会话/清上下文 → 重新粘贴本规范与本轮核对单 → 降为 B 级档位执行；不要在原会话里反复「再试一次」。
-- 小模型不会算 ENU/方位时：不要让它算。改用内置模板生成；或由 S 级模型算好顶点后写入 spec JSON。
+### 异常 / 降智自检信号（命中任意一条立即降为 B 级并提醒换新会话）
+- 同一道题的边长或方位算两遍结果不一致。
+- 混淆起飞点 H 与 1 号航点，或用 `--set-point 0,...` 修改 H。
+- 调用不存在的 CLI 参数（如 `--via`、`--template hexagon`）且反复重试同一命令。
+- 跳过 `plan` 预览直接 `make`，或把 `verify` 通过说成“凌动可正常导入”。
+- 手工修改 `missionItems` JSON（如把 `115` 当转弯标记、把速度 `178` 的 `param3` 写成 `-verSpeed`）。
 
-### 1.2 安全参数档位（默认建议）
-
-| 参数 | S 标准 | A 小模型 | B 降智/低质 |
-|---|---|---|---|
-| 航点数 | 默认保护上限 64；超过自动 RDP 简化（须告知用户） | ≤32 | ≤16 |
-| 点间距 | ≥1 m；避免密集（历史事故：190 点、中位间距约 1.38 m，导致打开卡死） | 建议 ≥5 m | 建议 ≥10 m |
-| 高度/速度 | 全局或逐点（--alts / spec） | 仅全局 | 仅全局 |
-| 转弯模式 | 协调/停止/定点/不转弯/自适应 | 协调/停止/定点 | 协调/停止 |
-| 停留秒数 | 0 或正数秒（2.5 秒已由用户实导确认） | 0 或 1–5 整数 | 0 |
-| 闭合/循环 | closed 布尔；支持不循环 `[0,1,1,"all"]`、指定次数 `[1..99,起点,终点,"all"\|"partial"]`、无限循环 `[50,...]`（均已实导验证） | closed + 不循环或 `--loop 2` 全部循环 | 仅不循环 `[0,1,1,"all"]` |
-| 爬升/朝向/起止 | 支持定点爬升、`flightYaw`/`stopYaw`、`enter`/`end`/`over(rtl\|loiter)` | 建议默认协调爬升、不指定朝向、默认返航 | 全部保持默认 |
-| 定点+停留+闭合 | 支持，按 1.4 编码 | 支持，但必须先预览+确认 | 不用；遇到转交 S 级 |
-
-> 说明：定点转弯、停留、循环（全部/部分/无限）、定点爬升、航线朝向、停留朝向、起始点、返航点与就地悬停的编码均已对照 47 份凌动原版样本核实并经实机回灌验证。限制 A/B 级只是为了压低模型自身出错率，不是格式限制。
-
-### 1.3 防导入失败 / 打开失败 / 打开卡顿的固定计划（必须按顺序）
-
-**Step 0 环境自检**
-```bash
-python scripts/ld_route.py doctor        # Crypto/PIL 缺则 python -m pip install pycryptodome pillow
-python -m pytest -q                       # 仓库自带回归（53 项）
-```
-
-**Step 1 输入冻结核对单**
-从题面抄下并写清：题号/来源/版本；H 的独立坐标（或相对描述 → 换算后的坐标）；航点数量；每条边长/角度/方位；每点或全局高度；水平/垂直速度；转弯模式；停留秒数；闭合与否；循环与否；参考方向（正北/图上方指向）。任何一项缺失就停下询问，不猜。
-
-**Step 2 规模与形状体检**
-- 航点数量：默认 ≤64（plan 的 --max-points 默认 64，超过会用 RDP 简化，必须在预览里明确告知用户简化前后点数，用户同意才继续）。
-- A 级 ≤32，B 级 ≤16；避免 1–2 m 的密集折点；不要生成 190 点这类超密航线。
-- 邻点距离 <0.5 m 时预览会跳过文字标签，且 App 更易卡顿；请拉大边长或简化。
-
-**Step 3 只用 CLI 生成，不手拼密文**
-- .ld = 「0024」+ base64(IV) + base64(AES-256-CTR 密文)，明文为 {cTakeOffHeight, missionItems, routeDesign}；**任何模型都不手写/手改这段密文**。
-- 任务项按 1.4 的编码由 scripts/ld_route.py 的 build/rebuild 生成；不要手工拼 missionItems。
-- 唯一例外：用户给的是原版样本且只要用 fixed-stop 改 1–5 秒统一停留时，按原版模板流程走。
-
-**Step 4 先预览，后确认，再出 .ld**
-1) plan 出 PNG + spec JSON（两者同名配套、必须新文件名）；
-2) 把 PNG 与核对单发给用户；
-3) 等用户明确确认可行 / 要求修改；
-4) 用户确认后才 make 输出 .ld。
-
-**Step 5 换名与原子输出**
-- plan/make 的输出路径若已存在，会直接报错「不会覆盖已有文件，请换名」；重新生成必须换两个新文件名；PNG 必须以 .png 结尾。
-- 先用临时文件再原子发布；失败时不留下半套文件；旧文件保持原样。
-
-**Step 6 本地校验 + 原版对照**
-- python scripts/ld_route.py verify out.ld            # 只核对本地结构与坐标，不代表凌动能导入
-- python scripts/ld_route.py decode out.ld --out out.json
-- 需要与原版对照时用 scripts/check_reexport_pair.py；三点闭合、定点、整数 1–5 秒的原版样本可用 scripts/check_fixed_stop_sample.py 审计。
-- 输出里的 ground_station_import_tested=false 必须如实呈现；只有用户确认导入正常才能改成「已实导」。
-
-**Step 7 导入前备份与实测**
-- 备份 App 自动缓存：%LOCALAPPDATA%\Programs\Lingdong\Ground Station\data\wayPoint（改名或复制成 wayPoint.bak-日期）。
-- 不要覆盖用户原版 .ld；测试新文件用新名字；先小文件试导，再导正式文件。
-- 导入后核对：是否有「精确设计数据无法恢复」提示；航点卡片上的转弯/停留/高度/速度是否与题面一致。
-
-**Step 8 异常处置**
-| 现象 | 原因 | 处置 |
-|---|---|---|
-| 弹「精确设计数据无法恢复，已按任务航点导入」 | missionItems 编码不被识别（历史上曾把 115/65 当定点转弯） | 不信任该文件的设计参数；按 1.4 重新生成；必要时退出并还原 wayPoint 备份 |
-| 打开卡顿 / 无响应 / 启动就卡 | 点数过多、点距过密、或缓存 wayPoint 被坏文件污染 | 结束 LingDongGS 进程；恢复 wayPoint 备份；把点数降到 ≤64（A/B 更少）并重新预览 |
-| 提示已存在同名文件 | 输出文件已存在 | 换新文件名重新 plan/make |
-| 只有预览、导入失败 | 预览正确但编码/字段不符 | 对照原版样本的 mavCmd 结构逐项核对，或降到「基础版」（turn=coordination、delay=0）先保路线可用 |
-
-### 1.4 任务项编码速查（47 份原版样本 0 差异核实）
-
-| 任务项 | mavCmd | 参数 | 说明 |
-|---|---|---|---|
-| 航点(导航) | 16 | param1..4=0；x=int(lat*1e7)，y=int(lon*1e7)，z=高度 | H 位于索引 0（`over=loiter` 时与末尾 19 的 z 保持一致） |
-| 起始点跳转 | 177 | param1=目标起始航点首条任务索引；param2=1 | 仅 `enter != 1` 时插在索引 `[01]`（`enter=0` 指向航点 1） |
-| 速度(每访问 3 条) | 178 | param1=1/2/3；param2=水平(1)或垂直(2,3)；**param3=-2.0（恒定）** | 每次访问都有；不可写成 `-verSpeed` |
-| 定点爬升 | 16 | param1..4=0；x=0，y=0，z=目标高度 | `climb="stop"` 时插在航点 16 之前 |
-| 航线朝向 | 115 | param1=角度；**param2=60.0**；param3..4=0 | `flightYaw != None` 时插在航点 16 之前 |
-| 转弯标记(第4条178) | 178 | param1=0 定点 / 1 不转弯 / 2 自适应协调；param2=-1，param3=-1 | 协调转弯与停止转弯不写这条 |
-| 停留朝向 | 115 | param1=角度；**param2=65.0**；param3..4=0 | `stopYaw != None` 时插在航点 16 之后 |
-| 停留 | 93 | param1=秒数（可为小数）；**有 `stopYaw` 时自动 `delay + 3.0`** | `delay > 0` 或有 `stopYaw` 时写入 |
-| 循环跳转 | 177 + 16 | `177(param1=循环起点首条索引, param2=次数)` + `16(x=0,y=0,z=0)` | 插在循环结束点任务块末尾；无限循环次数=50 |
-| 结束：返航(起飞点) | 20 | — | `over="rtl"` 且 `end=0` 时的末尾项 |
-| 结束：返航(指定点) | 3×178+21+112 | 3×178(该点速度) + `21(该点降落)` + `112(param1=round(end*0.01,4))` | `over="rtl"` 且 `end > 0` 时替代 20 |
-| 结束：就地悬停 | 19 | param1=600；x/y/z=H 坐标与高度 | `over="loiter"` 时替代 20 |
-
-单航点完整顺序：`3×178 速度 → [16零坐标爬升] → [115航线朝向,p2=60] → [178转弯] → 16航点 → [115停留朝向,p2=65] → [93停留]`。
-闭合路线：访问序列为 `1..N + 1`（回到①再访问一次，不加设计点），重复访问①也带同样记录。
-枚举对照：
-- `turn`：协调转弯=`cooperation`；停止转弯=`stop`；定点转弯=`loiterCooperation`；不转弯=`noCooperation`；自适应协调转弯=`adjustCooperation`。
-- `climb`：协调爬升=`cooperation`；定点爬升=`stop`。
-- `over`：返航=`rtl`；就地悬停=`loiter`。
-- `loop`：`[次数, 起点, 终点, "all"|"partial"]`（不循环=`[0,1,1,"all"]`，指定次数 `1..99`，无限循环=`50`，有效循环须满足 `1 <= 起点 < 终点 <= N`）。
-**错误示例（禁止）**：把 115 当定点转弯，或把速度 `178` 的 `param3` 写成 `-verSpeed`（非 2.0 时会被 App 判定设计不一致并弹「精确设计数据无法恢复」）。
-
-### 1.5 小模型 / 低质模型执行纪律
-- 不做：跳预览、跳确认、覆盖同名文件、手写 missionItems、猜 H 坐标、编造角度/距离、把「verify 通过」说成「已导入凌动」、把 115 当转弯标记。
-- 每次交付前必须贴核对单（模板见 references/agent-guidelines.md 第 5 节或按 §2.8）。
-- 熔断：A 级同一步失败 2 次 → 停下，改用基础版参数或转交；B 级失败 1 次 → 停下，只给基础版或转交。
+### 高级参数受阻时的保底退路
+当高级组合（循环/朝向/定点爬升等）在某环境或题面下受阻时，**不要反复盲改密文**，主动给用户两条明确路径：
+1. **退回基础版**：清除附加高级项（`turn=cooperation`、`delay=0`、`climb=cooperation`、不循环、默认返航），先交付一条几何与起飞点 100% 精确的基础 `.ld` 保底；
+2. **定位再重试**：先用 `decode` 导出明文 JSON，对照第五节原生编码表逐项排错后再重新生成。
 
 ---
 
-## 二、使用说明
+## 三、标准作业流程（四道门 SOP）
 
-### 2.1 这个 skill 是干什么的
-纯离线的凌动地面站 .ld 航线工具：生成路线预览图、生成/编辑 .ld、解密/加密（查看明文 JSON）、本地校验、以及基于原版样本的受限编辑。不启动地面站、不联网、不连飞机。
-- 输入：模板或 spec JSON（起飞点 H、航点经纬度/高度/速度/转弯/停留/闭合/循环）。
-- 输出：PNG 预览（report 卡片风格默认）、spec JSON、.ld 文件、明文 JSON。
-- 流程：plan → 预览图 → 用户确认 → make → verify →（软件导入由用户确认）。
-
-### 2.2 安装
+### Step 0：环境自检（每会话首次执行）
 ```bash
-git clone https://github.com/kiocou/lido-ld-skills.git
-cd lido-ld-skills
-python -m pip install -r requirements.txt   # pycryptodome + pillow
-python scripts/ld_route.py doctor           # 应输出 OK
-python -m pytest -q                         # 应全部通过
+python scripts/ld_route.py doctor
 ```
-要求 Python 3.9+（实测 3.12）。把目录放到 agent 的 skills 目录也可（SKILL.md 与 scripts/ 同级）。
+输出 `OK` 方可继续；缺依赖时提示用户执行 `python -m pip install -r requirements.txt`（`pycryptodome` + `pillow`）。
 
-### 2.3 基本工作流
-1. python scripts/ld_route.py plan ... → 生成预览 PNG + spec JSON（两个都必须新文件名）。
-2. 看预览图 + 核对单；请用户确认或修改参数。
-3. 用户确认后：python scripts/ld_route.py make spec.json out.ld。
-4. python scripts/ld_route.py verify out.ld；需要的话 decode 检查明文。
-5. 用户导入凌动，核对转弯/停留/高度/速度/闭合；如有异常按 §1.3 Step 8 处理。
+### Step 1：输入冻结（未齐不进下一步）
+从题面或用户指令逐项冻结以下字段，标明出处（原题/附件/推导）与状态（已确认/待确认/不适用）：
+- **起飞点 H**：十进制度（无后缀一律「纬度, 经度」）或带 N/S/E/W 的 DMS，或相对某航点的方位+距离；
+- **几何形状**：航点数、顶点顺序、边长、夹角、基准边方位角、风向/参考北向；
+- **飞行参数**：全局或逐点高度（m）、水平速度（m/s）、垂直速度（m/s）；
+- **高级行为**：转弯模式、停留时长（s）、爬升方式、航线朝向、停留朝向、闭合（`true/false`）、循环（不循环/次数/全部或部分）、起始点（`enter`）、结束行为（`over`）与返航点（`end`）。
 
-### 2.4 命令速查
-| 命令 | 作用 |
-|---|---|
-| doctor | 检查 Python 与 Crypto/PIL 依赖 |
-| templates | 列内置模板 |
-| styles | 列预览风格 |
-| plan | 用模板/形状与命令行参数生成 spec JSON + 预览 PNG（--spec 与 --preview 必填；不覆盖已有文件） |
-| make | 由 spec JSON 生成 .ld（可选 --preview） |
-| verify | 本地检查 .ld 结构（不代表凌动导入验证） |
-| decode / encode | .ld → JSON / JSON → .ld |
-| edit | 修改已有 .ld 的参数（--takeoff / --set-point / --alt-all / --hspeed-all / --vspeed-all / --closed） |
-| fixed-stop | 仅对合格原版三点闭合定点样本改统一停留 1–5 秒 |
-
-plan 常用参数：
-| 参数 | 说明 |
-|---|---|
-| --template / --shape | 内置模板名（heart/circle/square/triangle/star/line/pent5）或形状名 |
-| --lat --lon | 第①个航点或图形锚点的经纬度（十进制度） |
-| --n --size | 点数（或模板默认）与尺寸（米） |
-| --alt --hspeed --vspeed | 航点高度/水平/垂直速度（全局） |
-| --closed true\|false | 闭合/不闭合 |
-| --delay | 停留秒数（可小数，如 0.5 / 2.5 / 10） |
-| --turn | 协调转弯/停止转弯/定点转弯/不转弯/自适应协调转弯（英文枚举也可） |
-| --climb | 协调爬升/定点爬升（cooperation/stop） |
-| --flight-yaw / --stop-yaw | 航线朝向 / 停留朝向（0–360°） |
-| --loop | 循环：`不循环` / `2`(全部2次) / `无限`(50次) / `3,2,4`(部分循环2→4共3次) |
-| --over / --enter / --end | 结束行为(`返航`/`就地悬停`)、起始点(`0..N`)、返航点(`0..N`) |
-| --alts | 逐点高度，如 "20,25,30,20"（按航点顺序） |
-| --h-lat --h-lon 或 --h-dms | 独立指定 H 的坐标（--h-dms 支持 DMS，带方向字母不限顺序） |
-| --h-below | H 在最低点下方多少米（快捷） |
-| --h-rel | H 相对某航点的方位与距离，如 "1,SW,60" |
-| --h-height --h-hspeed --h-vspeed --takeoff-height | H 的高度/速度/起飞高度 |
-| --heading --heading-edge | 将某条边（默认 1-2）方位对齐到指定角度 |
-| --max-points | 点数保护，默认 64（超过会 RDP 简化，须向用户说明） |
-| --style --compass --wind --title | 预览风格（默认 report）、指北基准、风向、标题 |
-| --spec --preview | 必填；输出文件名必须不存在，否则报错提示换名 |
-
-spec JSON 还支持更多按点字段（via 绕飞段、逐点 turn/delay 等）；S 级模型参照源码与示例使用，A/B 级不要手改。
-
-### 2.5 示例
+### Step 2：出预览图并等待唯一确认
 ```bash
-# 1) 最简单：心形预览（report 风格）
-python scripts/ld_route.py plan --template heart --lat 28.5239 --lon 115.27 \
-  --alt 30 --hspeed 4 --vspeed 2 --closed true --style report --title "爱心航线" \
-  --spec heart.spec.json --preview heart.png
-
-# 2) 闭合 + 定点转弯 + 停留 2.5 秒
-python scripts/ld_route.py plan --template square --lat 31.23 --lon 121.47 \
-  --closed true --turn 定点转弯 --delay 2.5 --spec sq.spec.json --preview sq.png
-# 用户确认后：
-python scripts/ld_route.py make sq.spec.json sq.ld
-python scripts/ld_route.py verify sq.ld
-
-# 3) 逐点高度 + 航向对齐
-python scripts/ld_route.py plan --template triangle --lat 31.23 --lon 121.47 \
-  --alts 20,25,30 --heading 315 --heading-edge 1-2 --spec tri.spec.json --preview tri.png
-
-# 4) 查看/编辑/解码
-python scripts/ld_route.py decode sq.ld --out sq.json
-python scripts/ld_route.py edit sq.ld sq_v2.ld --alt-all 40 --closed false
+python scripts/ld_route.py plan --template square --lat 31.2304 --lon 121.4737 \
+  --size 60 --alt 30 --hspeed 4 --vspeed 2 --closed true \
+  --turn 定点转弯 --delay 2.5 --climb 定点爬升 --flight-yaw 90 --stop-yaw 65 \
+  --loop 2 --over 返航 --style report --title "示例航线" \
+  --spec route_v1.spec.json --preview route_v1.png
 ```
+- 将 `route_v1.png` 与冻结核对单发给用户，明确询问：**“确认按此方案生成 `.ld`，还是需要调整参数？”**
+- 若用户要求改参数，必须**换新文件名**重新 `plan` 并再次确认。
 
-### 2.6 预览风格
-report（默认，卡片式核对图：左侧路线、指北/比例尺/图例、右侧坐标核对表、底部题面条件）、paper、blueprint、neon、sunset、topo、radar、chalk、glass、aero、poster。
-- 中文标签需要系统 CJK 字体；可用环境变量 LD_PREVIEW_FONT 指定字体文件。
-- 每段标注「长度·方位」；密集路线自动避让/略去文字标注，但不会删绘图点。
-- 比例尺显示的米数由图形跨度自动计算；方位角一律真北 0° 顺时针（旋转画面不改变方位角与坐标表）。
+### Step 3：用户确认后生成 `.ld`
+```bash
+python scripts/ld_route.py make route_v1.spec.json route_v1.ld
+```
+仅对已确认的同一份 `spec.json` 执行 `make`；如需配套图，可附 `--preview route_v1_final.png`。
 
-### 2.7 常见报错与处理
-| 报错/提示 | 处理 |
-|---|---|
-| 预览输出失败：不会覆盖已有文件，请换名 | 换新 PNG/JSON 文件名重跑，避免覆盖旧交付 |
-| 导入弹「精确设计数据无法恢复」 | 按 §1.4 检查任务项编码；禁用旧的自制错编码文件；必要时先出基础版保底 |
-| 软件打开卡顿/卡死 | 结束进程，恢复 wayPoint 备份；减少点数/拉大间距（§1.3 Step 2） |
-| verify 通过但导入异常 | verify 只查本地结构；按 Step 7–8 核对并回报 |
-| Unknown shape / 模板不存在 | 用 templates 命令查看可用模板 |
-| 缺 Crypto/PIL | python -m pip install pycryptodome pillow |
+### Step 4：本地校验与分层交付
+```bash
+python scripts/ld_route.py verify route_v1.ld
+```
+按 `references/agent-guidelines.md` 中的**交付核对单**如实汇报：预览文件、本地 `verify` 结果（明确未替代凌动实导）、实际 `.ld` 路径与已知风险。
 
-### 2.8 怎样用得更好
-- 先把题面全部数值写成核对单：H 坐标、航点数、边长/角度/方位、高度、速度、转弯、停留、闭合/循环。缺失项先问，不猜。
-- 永远按「预览 → 确认 → 出 .ld → verify → 用户导入确认」的节奏，不做无预览直出。
-- 用 report 预览把坐标表/分段核对直接发给用户核对，比文字描述更可靠。
-- 文件名带版本与日期，重做换新名；旧交付保留，不覆盖。
-- 每次导入高风险参数前备份 wayPoint 缓存。
-- 大量/复杂几何（多边、旋转、角度约束）交给 S 级模型或脚本计算，A/B 只用模板。
-- 只在用户确认后才把 ground_station_import_tested 当作 true 的依据；否则如实标注未验。
-- 参考 references/agent-guidelines.md（输入/交付规范）与 references/compatibility-evidence.md（各能力证据与边界）。
+---
+
+## 四、真实 CLI 命令与参数速查（与 `scripts/ld_route.py` 100% 同步）
+
+### 4.1 子命令总览
+| 子命令 | 用途 | 核心用法 |
+|---|---|---|
+| `doctor` | 检查 Python、Crypto、PIL 依赖 | `python scripts/ld_route.py doctor` |
+| `templates` | 列出 `templates/` 下 7 个内置模板 | `python scripts/ld_route.py templates` |
+| `styles` | 列出 11 种预览图风格 | `python scripts/ld_route.py styles` |
+| `plan` | 生成 `spec.json` + 预览 PNG（不覆盖旧件） | `python scripts/ld_route.py plan ... --spec a.json --preview a.png` |
+| `make` | 由冻结 `spec.json` 生成 `.ld` | `python scripts/ld_route.py make a.json out.ld [--preview out.png]` |
+| `edit` | 修改已有 `.ld` 并输出到新文件 | `python scripts/ld_route.py edit in.ld out.ld [选项...]` |
+| `verify` | 校验 `.ld` 本地结构与坐标 | `python scripts/ld_route.py verify out.ld` |
+| `decode` / `encode` | `.ld` 与明文 JSON 互转 | `decode in.ld --out out.json` / `encode in.json out.ld` |
+| `fixed-stop` | 仅对原版三点闭合定点样本改 1–5s 停留 | `fixed-stop orig.ld out.ld --seconds 3` |
+
+### 4.2 `plan` 真实参数清单
+- **形状与模板**：`--template`（`circle` / `heart` / `line` / `pent5` / `square` / `star` / `triangle`）；`--shape`（上述形状外额外支持 `hexagon` / `pentagon`）；`--lat --lon`（锚点十进制度）；`--size`（米）；`--n`（点数）；`--max-points`（默认 `64`）。
+- **起飞点 H（三选一，不可混用）**：`--h-lat --h-lon`；`--h-dms "115°16'02\"E,28°31'32\"N"`；`--h-rel "1,SW,60"`；均未传时默认 `--h-below 60`（图形最低点正南 60 m）。另有 `--h-height`、`--h-hspeed`、`--h-vspeed`、`--takeoff-height`。
+- **航向与高度速度**：`--heading` + `--heading-edge`（默认 `1-2`）；`--alt`（全局）或 `--alts "20,25,30,20"`（逐点）；`--hspeed`、`--vspeed`。
+- **转弯/停留/爬升/朝向**：`--turn`（`协调转弯`/`停止转弯`/`定点转弯`/`自适应协调转弯`/`不转弯` 或英文枚举）；`--delay`（秒，支持小数如 `0.5`/`2.5`）；`--climb`（`协调爬升`/`定点爬升`）；`--flight-yaw`（0–360°）；`--stop-yaw`（0–360°）。
+- **闭合/循环/起止**：`--closed true|false`；`--loop`（`不循环` / `2` 全部2次 / `无限` 50次 / `3,2,4` 部分循环2→4共3次）；`--over`（`返航`/`就地悬停`）；`--enter 0..N`；`--end 0..N`。
+- **预览输出（必填）**：`--spec <新路径.json>`、`--preview <新路径.png>`；可选 `--style`（默认 `report`，共 11 种：`report paper blueprint neon sunset topo radar chalk glass aero poster`）、`--compass`（默认 `N`）、`--wind`、`--title`。
+
+> **注意**：多段空域绕飞 `via`（如 `"SW,560;SE,330"`）和自定义点列 `enu` 属于 `make_spec(cfg)` 的 Python/JSON 扩展字段，**不是 `plan` 命令行参数**；S 级模型需使用时应通过脚本调用 `make_spec()` 生成 `spec.json` 再配合预览确认。
+
+### 4.3 `edit` 真实参数清单
+`--takeoff "lat,lon[,h,hs,vs]"`、`--set-point "i,lat,lon[,h,hs,vs]"`（`i` 从 1 开始，可重复或分号分隔）、`--alt-all`、`--hspeed-all`、`--vspeed-all`、`--turn-all`、`--delay-all`、`--climb-all`、`--flight-yaw-all`（传 `不指定` 可清除）、`--stop-yaw-all`（传 `不指定` 可清除）、`--closed true|false`、`--loop`、`--over`、`--enter`、`--end`。
+
+---
+
+## 五、原生 `.ld` 编码规范速查（47 份原版样本 0 差异核实）
+
+- **加密容器**：`"0024" + base64(16B IV) + base64(AES-256-CTR/PKCS7(UTF-8 JSON))`。
+- **单航点任务项严格顺序**：
+  `3×178 速度` → `[16 零坐标 定点爬升]` → `[115 航线朝向]` → `[第4条 178 转弯]` → `16 航点` → `[115 停留朝向]` → `[93 停留]`
+
+| 任务项 | `mavCmd` | 精确参数规则 | 易错避坑点 |
+|---|---|---|---|
+| 起飞点 H | `16` | 位于索引 `0`；`x=int(lat*1e7), y=int(lon*1e7), z=H.height` | `over="loiter"` 时末尾 `19` 的 `z` 须与索引 `0` 一致 |
+| 起始点跳转 | `177` | `param1=目标起始航点首条任务索引, param2=1` | 仅 `enter != 1` 时插在索引 `1`；`enter=0` 指向航点 1 |
+| 速度三元组 | `178` | 3 条：`p1=1(水平)/2(垂直)/3(垂直)`；**`param3=-2.0` 恒定** | **严禁写成 `-verSpeed`**（`verSpeed≠2` 会被地面站拒认） |
+| 定点爬升 | `16` | `x=0, y=0, z=航点高度` | 仅 `climb="stop"` 时插在航点 `16` 之前 |
+| 航线朝向 | `115` | `param1=角度, param2=60.0` | 插在航点 `16` 之前 |
+| 转弯标记 | `178` | `param1=0(定点)/1(不转弯)/2(自适应), param2=-1, param3=-1` | `cooperation`/`stop` 不写第 4 条 `178` |
+| 停留朝向 | `115` | `param1=角度, param2=65.0` | 插在航点 `16` 之后（与航线朝向靠 `60/65` 区分） |
+| 停留时长 | `93` | `param1=delay`（支持小数）；**有 `stopYaw` 时为 `delay + 3.0`** | 未加 `3.0` 缓冲会导致导入降级 |
+| 循环跳转 | `177 + 16` | `177(p1=循环起点首条索引, p2=次数)` + `16(0,0,0)` | 插在循环结束点块末尾；`1..99` 次，无限循环=`50`；须 `1 <= start < end <= N` |
+| 结束动作 | `20` / `19` / `3×178+21+112` | `rtl` 且 `end=0` 用 `20`；`loiter` 用 `19(p1=600, H坐标与高度)`；`rtl` 且 `end>0` 用 `3×178(该点速度)+21(降落)+112(p1=round(end*0.01,4))` | `end` 索引藏在 `112` 的 `0.01 * end` 中 |
+
+---
+
+## 六、异常排查与缓存恢复
+
+- **导入提示「精确设计数据无法恢复，已按任务航点导入」**：不要信任该文件的设计参数；用 `decode` 核对 `178.param3` 是否为 `-2.0`、`loop` 是否满足 `start < end`、`stopYaw` 的 `93` 是否加了 `3.0`、`loiter` 的 `19.z` 是否等于 `missionItems[0].z`；使用最新版 `ld_route.py` 重新生成。
+- **地面站打开卡顿或启动即卡死**：先结束 `LingDongGS` 进程，备份/清理自动缓存 `%LOCALAPPDATA%\Programs\Lingdong\Ground Station\data\wayPoint`；将航点数降至 `≤64`（A/B 级更少）、拉大点距后重出预览。
+- **提示「不会覆盖已有文件，请换名」**：正常防覆盖保护生效，更换新的 `--spec` / `--preview` 文件名即可。
+- **预览图中文方块/乱码**：系统缺少 CJK 字体，设置环境变量 `LD_PREVIEW_FONT` 指向本机中文字体文件（如 `msyh.ttc` / `simhei.ttf`）。
+
+遵守以上准则，可确保从任意强弱模型到凌动地面站实机导入的全链路稳定可控。
